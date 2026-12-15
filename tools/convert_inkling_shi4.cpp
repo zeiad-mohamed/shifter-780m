@@ -7,6 +7,7 @@
 // tensors, folds per-expert `.scale` tensors into weights before fitting,
 // runs VkFitter on the routed expert stacks, and writes raw part files +
 // manifest.json for tools/pack_inkling_shi4.py.
+#include "../src/platform.hpp"
 #include "../src/vk_fit.hpp"
 
 #include <nlohmann/json.hpp>
@@ -17,7 +18,6 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <fcntl.h>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -25,9 +25,6 @@
 #include <random>
 #include <stdexcept>
 #include <string>
-#include <sys/mman.h>
-#include <sys/stat.h>
-#include <unistd.h>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -260,20 +257,8 @@ struct GgufTensor {
 
 class GgufReader {
 public:
-  explicit GgufReader(const fs::path &path) {
-    fd_ = ::open(path.c_str(), O_RDONLY);
-    if (fd_ < 0) throw std::runtime_error("cannot open " + path.string());
-    struct stat st {};
-    fstat(fd_, &st);
-    size_ = std::size_t(st.st_size);
-    void *m = ::mmap(nullptr, size_, PROT_READ, MAP_SHARED, fd_, 0);
-    if (m == MAP_FAILED) throw std::runtime_error("mmap failed");
-    base_ = static_cast<const uint8_t *>(m);
+  explicit GgufReader(const fs::path &path) : map_(path), base_(map_.data()), size_(map_.size()) {
     parse();
-  }
-  ~GgufReader() {
-    if (base_) ::munmap(const_cast<uint8_t *>(base_), size_);
-    if (fd_ >= 0) ::close(fd_);
   }
   bool has(const std::string &name) const { return tensors_.count(name) != 0; }
   const GgufTensor &info(const std::string &name) const { return tensors_.at(name); }
@@ -350,7 +335,7 @@ private:
     dataStart_ = (std::size_t(p - base_) + 31) / 32 * 32;
   }
 
-  int fd_ = -1;
+  plat::MappedFile map_;
   const uint8_t *base_ = nullptr;
   std::size_t size_ = 0, dataStart_ = 0;
   uint32_t layers_ = 24;

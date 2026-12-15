@@ -62,7 +62,14 @@ EPHEMERAL_SAVE_SLOT = PIN_SLOTS + 3
 CAND_SLOT = PIN_SLOTS + 4
 FG_SAVE_SLOT = PIN_SLOTS + 5
 BG_MAX_SESSIONS = 8    # conversational sessions tracked for background compaction
-DEFAULT_CACHE_DIR = os.path.join(os.path.expanduser("~"), ".cache", "shifter-780m")
+WINDOWS = os.name == "nt"
+if WINDOWS:
+    # Same directory the engine uses for its pipeline cache (src/platform.cpp).
+    DEFAULT_CACHE_DIR = os.path.join(
+        os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Local"),
+        "shifter-780m")
+else:
+    DEFAULT_CACHE_DIR = os.path.join(os.path.expanduser("~"), ".cache", "shifter-780m")
 
 
 def _http_url(host, port):
@@ -73,6 +80,21 @@ def _http_url(host, port):
 
 
 def _mem_available_mib():
+    if WINDOWS:
+        import ctypes
+
+        class MemoryStatusEx(ctypes.Structure):
+            _fields_ = [("dwLength", ctypes.c_uint32), ("dwMemoryLoad", ctypes.c_uint32),
+                        ("ullTotalPhys", ctypes.c_uint64), ("ullAvailPhys", ctypes.c_uint64),
+                        ("ullTotalPageFile", ctypes.c_uint64), ("ullAvailPageFile", ctypes.c_uint64),
+                        ("ullTotalVirtual", ctypes.c_uint64), ("ullAvailVirtual", ctypes.c_uint64),
+                        ("ullAvailExtendedVirtual", ctypes.c_uint64)]
+
+        st = MemoryStatusEx()
+        st.dwLength = ctypes.sizeof(st)
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st)):
+            return st.ullAvailPhys / 1048576.0
+        return None
     try:
         with open("/proc/meminfo", "r") as f:
             for line in f:
@@ -81,6 +103,39 @@ def _mem_available_mib():
     except OSError:
         pass
     return None
+
+
+def _lower_priority():
+    """Yield the CPU to the desktop: nice +10, or BELOW_NORMAL on Windows.
+
+    The engine child process inherits either one.
+    """
+    if WINDOWS:
+        import ctypes
+        k32 = ctypes.windll.kernel32
+        k32.GetCurrentProcess.restype = ctypes.c_void_p
+        k32.SetPriorityClass.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        k32.SetPriorityClass(k32.GetCurrentProcess(), 0x00004000)  # BELOW_NORMAL_PRIORITY_CLASS
+        return
+    try:
+        os.nice(10)
+    except OSError:
+        pass
+
+
+def _local_image_path(url):
+    """Filesystem path for a file:// URL or a plain path."""
+    if not url.startswith("file://"):
+        return url
+    if not WINDOWS:
+        return url[7:]
+    # file:///C:/Users/me/a%20b.png names C:/Users/me/a b.png; file://server/share/x a UNC path.
+    from urllib.parse import urlparse
+    parsed = urlparse(url)
+    path = urllib.request.url2pathname(parsed.path)
+    if parsed.netloc and parsed.netloc != "localhost":
+        path = "\\\\" + parsed.netloc + path
+    return path
 
 
 def model_fingerprint(path):
@@ -125,7 +180,8 @@ class Engine:
             cmd += ["--mmproj", mmproj]
         if spec_k > 0:
             cmd += ["--spec-k", str(spec_k), "--mtp-vocab", str(mtp_vocab)]
-        self.p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
+        self.p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1,
+                                  encoding="utf-8")
         hello = self.read()
         if not hello.get("ready"):
             raise RuntimeError(f"engine failed to start: {hello}")
@@ -727,8 +783,7 @@ def fetch_image_bytes(url, allow_local=False):
             raise ValueError("remote image exceeds 64 MiB limit")
         return data
     if allow_local and (url.startswith("file://") or os.path.isfile(url)):
-        path = url[7:] if url.startswith("file://") else url
-        with open(path, "rb") as f:
+        with open(_local_image_path(url), "rb") as f:
             return f.read()
     raise ValueError(f"unsupported image URL scheme: {url[:32]!r}")
 
@@ -2015,7 +2070,7 @@ def main():
                     help="Optional vision mmproj GGUF for Qwen4 (auto-detected next to --model; pass 'none' to disable)")
     ap.add_argument("--image-max-tokens", type=int, default=DEFAULT_IMAGE_MAX_TOKENS,
                     help="Max visual tokens per image before resizing (default: 4096)")
-    ap.add_argument("--engine", default=os.path.join(HERE, "build/engine"))
+    ap.add_argument("--engine", default=os.path.join(HERE, "build", "engine.exe" if WINDOWS else "engine"))
     ap.add_argument("--name", default=None,
                     help="Model id reported by /v1/models (default: inferred from checkpoint)")
     ap.add_argument("--host", default="127.0.0.1")
@@ -2054,10 +2109,7 @@ def main():
     ap.add_argument("--report-effective-usage", action="store_true",
                     help="Report post-compaction effective tokens in OpenAI usage.prompt_tokens")
     args = ap.parse_args()
-    try:
-        os.nice(10)
-    except OSError:
-        pass
+    _lower_priority()
     sys.stderr.write(f"starting server on {_http_url(args.host, args.port)} (loading model)\n")
     sys.stderr.flush()
     Handler.model = Model(args)

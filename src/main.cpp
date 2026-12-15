@@ -1,6 +1,7 @@
 // engine: run Qwen3.6-35B-A3B SQ4 on the GPU from token IDs.
 //   engine --model M.gguf --ids 760,6511,314 [--gen N] [--logits FILE]
 //          [--hidden LAYER FILE] [--timing] [--capacity N] [--spv DIR]
+//   engine --doctor [--spv DIR]   report the Vulkan driver's limits against the kernels' needs
 // Greedy continuation IDs go to stdout; per-token timing to stderr.
 #include "model.hpp"
 #include "sampler.hpp"
@@ -29,7 +30,7 @@ int main(int argc, char **argv) try {
   bool checkDecode = false, checkMtp = false, checkVerify = false;
   std::string model, spv, logitsFile, hiddenFile, traceFile, probeW, probeIn, probeOut;
   uint32_t probeE = 0;
-  bool serve = false, prefillMode = false;
+  bool serve = false, prefillMode = false, doctor = false;
   std::string pplFile;
   uint32_t pplCtx = 512;
   int pplChunks = 0;
@@ -55,6 +56,7 @@ int main(int argc, char **argv) try {
     else if (a == "--probe") { probeW = next(); probeE = uint32_t(std::stoul(next())); probeIn = next(); probeOut = next(); }
     else if (a == "--layers") { layersIn = next(); layersOut = next(); }
     else if (a == "--serve") serve = true;
+    else if (a == "--doctor") doctor = true;
     else if (a == "--ppl") pplFile = next();
     else if (a == "--ppl-ctx") pplCtx = uint32_t(std::stoul(next()));
     else if (a == "--ppl-chunks") pplChunks = std::stoi(next());
@@ -83,6 +85,11 @@ int main(int argc, char **argv) try {
     else if (a == "--check-mtp") { checkMtp = true; o.mtp = true; }
     else if (a == "--check-verify") { checkVerify = true; o.mtp = true; }
     else throw std::runtime_error("unknown argument " + a);
+  }
+  if (doctor) {
+    if (spv.empty()) spv = (std::filesystem::path(argv[0]).parent_path() / "spv").string();
+    vk::Gpu gpu(false);
+    return gpu.doctor(spv, stdout) ? 1 : 0;
   }
   if (!layersIn.empty()) {
     // Teacher forcing: IN holds [layers][H] residual inputs (ref x before

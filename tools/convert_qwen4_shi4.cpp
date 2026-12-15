@@ -6,6 +6,7 @@
 //                      [--layers 0-40] [--hadamard 512] [--spv build/spv]
 //
 // Outputs raw part files + manifest.json for tools/pack_qwen4_shi4.py.
+#include "../src/platform.hpp"
 #include "../src/vk_fit.hpp"
 
 #include <nlohmann/json.hpp>
@@ -16,7 +17,6 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <fcntl.h>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -25,10 +25,7 @@
 #include <random>
 #include <stdexcept>
 #include <string>
-#include <sys/mman.h>
-#include <sys/stat.h>
 #include <thread>
-#include <unistd.h>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -127,14 +124,10 @@ struct GgufTensor {
 };
 
 struct Shard {
-  int fd = -1;
+  plat::MappedFile map;
   const uint8_t *base = nullptr;
   std::size_t size = 0;
   std::size_t dataStart = 0;
-  ~Shard() {
-    if (base) ::munmap(const_cast<uint8_t *>(base), size);
-    if (fd >= 0) ::close(fd);
-  }
 };
 
 class MultiGgufReader {
@@ -142,14 +135,9 @@ public:
   explicit MultiGgufReader(const std::vector<fs::path> &paths) {
     for (uint32_t s = 0; s < paths.size(); ++s) {
       auto sh = std::make_unique<Shard>();
-      sh->fd = ::open(paths[s].c_str(), O_RDONLY);
-      if (sh->fd < 0) throw std::runtime_error("cannot open " + paths[s].string());
-      struct stat st {};
-      fstat(sh->fd, &st);
-      sh->size = std::size_t(st.st_size);
-      void *m = ::mmap(nullptr, sh->size, PROT_READ, MAP_SHARED, sh->fd, 0);
-      if (m == MAP_FAILED) throw std::runtime_error("mmap failed for " + paths[s].string());
-      sh->base = static_cast<const uint8_t *>(m);
+      sh->map = plat::MappedFile(paths[s]);
+      sh->base = sh->map.data();
+      sh->size = sh->map.size();
       parse_shard(*sh, s);
       shards_.push_back(std::move(sh));
     }

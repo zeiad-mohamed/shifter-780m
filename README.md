@@ -2,6 +2,9 @@
 
 A fast, self-contained **pure-Vulkan** LLM + vision engine and OpenAI-compatible server built specifically for **Linux on AMD Zen 4 APUs (Radeon 780M / `gfx1103`, Mesa RADV)** — zero ROCm, HIP, or CUDA dependencies to build or run.
 
+> [!NOTE]
+> **Windows:** the engine and server also build and start on Windows 10/11 (CMake, AMD's Vulkan driver). Every number on this page was measured on Linux; speed on Windows is unmeasured and depends on the driver. See [`docs/windows.md`](docs/windows.md).
+
 Headlined by **[Qwen4-35B-A3B](https://huggingface.co/chrisjaustin/Qwen4-35B-A3B-SHI4-GGUF)** (text + vision + SSD n-gram engram + built-in speculative decoding), alongside **[Inkling-2-Mini](https://huggingface.co/chrisjaustin/Inkling-2-Mini-SHI4-GGUF)** and **[Qwen3.6-35B-A3B](https://huggingface.co/hif1000/Qwen3.6-35B-A3B-SQ4-GGUF)**. Ready-to-run GGUF weights are on Hugging Face:
 
 - **Qwen4-35B-A3B (`SHI4 + SQ6 head`, text + vision):** [`chrisjaustin/Qwen4-35B-A3B-SHI4-GGUF`](https://huggingface.co/chrisjaustin/Qwen4-35B-A3B-SHI4-GGUF) *(paired with engram + [`mmproj-F16.gguf`](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF))*
@@ -180,6 +183,7 @@ curl -s http://127.0.0.1:8000/v1/chat/completions \
   - **[`PERFORMANCE.md`](PERFORMANCE.md)** — Detailed benchmarks against `llama.cpp` Vulkan, kernel timings, and accuracy gates.
   - **[`ARCHITECTURE.md`](ARCHITECTURE.md)** — Shared RDNA3 pure-Vulkan shader design, sparse paged KV, and optional HSA add-in.
   - **[`INT4.md`](INT4.md)** — Experimental native INT4 WMMA (`v_wmma_i32_16x16x16_iu4`) HIP/HSA path and quantization ablations.
+  - **[`docs/windows.md`](docs/windows.md)** — Windows build, driver limits (`engine --doctor`), memory sizing, and how to compare speed against Linux.
 
 ---
 

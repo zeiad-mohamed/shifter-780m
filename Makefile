@@ -3,7 +3,7 @@ CXXFLAGS ?= -O2 -g -std=c++20 -Wall -Wextra -Wshadow -Wno-missing-field-initiali
 WITH_HSA ?= 0
 BUILD := build
 SRC := src
-OBJS := $(BUILD)/vk.o $(BUILD)/checkpoint.o $(BUILD)/exl3_loader.o $(BUILD)/model.o $(BUILD)/prefill.o $(BUILD)/inkling.o $(BUILD)/qwen4.o $(BUILD)/vision.o $(BUILD)/dspark.o $(BUILD)/spec.o $(BUILD)/sampler.o $(BUILD)/serve.o $(BUILD)/main.o
+OBJS := $(BUILD)/platform.o $(BUILD)/vk.o $(BUILD)/checkpoint.o $(BUILD)/exl3_loader.o $(BUILD)/model.o $(BUILD)/prefill.o $(BUILD)/inkling.o $(BUILD)/qwen4.o $(BUILD)/vision.o $(BUILD)/dspark.o $(BUILD)/spec.o $(BUILD)/sampler.o $(BUILD)/serve.o $(BUILD)/main.o
 SHADERS := $(wildcard $(SRC)/shaders/*.comp $(SRC)/shaders/*.glsl)
 
 # ---- Optional native gfx1103 kernels (HIP via clang) on ROCr / ROCm ----
@@ -36,17 +36,17 @@ $(BUILD)/%.o: $(SRC)/%.cpp $(wildcard $(SRC)/*.hpp)
 $(BUILD)/engine: $(OBJS) $(ENGINE_DEPS)
 	$(CXX) $(CXXFLAGS) $(OBJS) -o $@ $(ENGINE_LIBS)
 
-$(BUILD)/bench_attn: bench/bench_attn.cpp $(BUILD)/vk.o
-	$(CXX) $(CXXFLAGS) $< $(BUILD)/vk.o -o $@ -lvulkan
+$(BUILD)/bench_attn: bench/bench_attn.cpp bench/half.hpp $(BUILD)/vk.o $(BUILD)/platform.o
+	$(CXX) $(CXXFLAGS) $< $(BUILD)/vk.o $(BUILD)/platform.o -o $@ -lvulkan
 
-$(BUILD)/bench_fa: bench/bench_fa.cpp $(BUILD)/vk.o
-	$(CXX) $(CXXFLAGS) $< $(BUILD)/vk.o -o $@ -lvulkan
+$(BUILD)/bench_fa: bench/bench_fa.cpp bench/half.hpp $(BUILD)/vk.o $(BUILD)/platform.o
+	$(CXX) $(CXXFLAGS) $< $(BUILD)/vk.o $(BUILD)/platform.o -o $@ -lvulkan
 
-$(BUILD)/bench_gemm_vk: bench/bench_gemm_vk.cpp $(BUILD)/vk.o
-	$(CXX) $(CXXFLAGS) $< $(BUILD)/vk.o -o $@ -lvulkan
+$(BUILD)/bench_gemm_vk: bench/bench_gemm_vk.cpp $(BUILD)/vk.o $(BUILD)/platform.o
+	$(CXX) $(CXXFLAGS) $< $(BUILD)/vk.o $(BUILD)/platform.o -o $@ -lvulkan
 
-$(BUILD)/bench_moe_vk: bench/bench_moe_vk.cpp $(BUILD)/vk.o
-	$(CXX) $(CXXFLAGS) $< $(BUILD)/vk.o -o $@ -lvulkan
+$(BUILD)/bench_moe_vk: bench/bench_moe_vk.cpp $(BUILD)/vk.o $(BUILD)/platform.o
+	$(CXX) $(CXXFLAGS) $< $(BUILD)/vk.o $(BUILD)/platform.o -o $@ -lvulkan
 
 $(BUILD)/spv/.stamp: $(SHADERS)
 	sh $(SRC)/shaders/build.sh $(BUILD)/spv
@@ -75,14 +75,14 @@ $(BUILD)/shi4_fit.o: $(SRC)/shi4_fit.cpp $(SRC)/shi4_fit.hpp $(SRC)/hsa_rt.hpp
 $(BUILD)/test_fit: hip/test_fit.cpp $(BUILD)/shi4_fit.o $(BUILD)/hsa_rt.o $(BUILD)/hip/fit.hsaco
 	$(CXX) $(CXXFLAGS) hip/test_fit.cpp $(BUILD)/shi4_fit.o $(BUILD)/hsa_rt.o -o $@ $(HSA_LINK)
 
-$(BUILD)/make_shi4: tools/make_shi4.cpp $(BUILD)/shi4_fit.o $(BUILD)/vk_fit.o $(BUILD)/vk.o $(BUILD)/hsa_rt.o $(BUILD)/hip/fit.hsaco $(BUILD)/spv/.stamp
-	$(CXX) $(CXXFLAGS) -Ithird_party $(HSA_INC) tools/make_shi4.cpp $(BUILD)/shi4_fit.o $(BUILD)/vk_fit.o $(BUILD)/vk.o $(BUILD)/hsa_rt.o -o $@ -lvulkan $(HSA_LINK)
+$(BUILD)/make_shi4: tools/make_shi4.cpp $(BUILD)/shi4_fit.o $(BUILD)/vk_fit.o $(BUILD)/vk.o $(BUILD)/platform.o $(BUILD)/hsa_rt.o $(BUILD)/hip/fit.hsaco $(BUILD)/spv/.stamp
+	$(CXX) $(CXXFLAGS) -Ithird_party $(HSA_INC) tools/make_shi4.cpp $(BUILD)/shi4_fit.o $(BUILD)/vk_fit.o $(BUILD)/vk.o $(BUILD)/platform.o $(BUILD)/hsa_rt.o -o $@ -lvulkan $(HSA_LINK)
 
-$(BUILD)/convert_inkling_shi4: tools/convert_inkling_shi4.cpp $(BUILD)/vk_fit.o $(BUILD)/vk.o $(BUILD)/spv/.stamp
-	$(CXX) $(CXXFLAGS) -Ithird_party tools/convert_inkling_shi4.cpp $(BUILD)/vk_fit.o $(BUILD)/vk.o -o $@ -lvulkan
+$(BUILD)/convert_inkling_shi4: tools/convert_inkling_shi4.cpp $(BUILD)/vk_fit.o $(BUILD)/vk.o $(BUILD)/platform.o $(BUILD)/spv/.stamp
+	$(CXX) $(CXXFLAGS) -Ithird_party tools/convert_inkling_shi4.cpp $(BUILD)/vk_fit.o $(BUILD)/vk.o $(BUILD)/platform.o -o $@ -lvulkan
 
-$(BUILD)/convert_qwen4_shi4: tools/convert_qwen4_shi4.cpp $(BUILD)/vk_fit.o $(BUILD)/vk.o $(BUILD)/spv/.stamp
-	$(CXX) $(CXXFLAGS) -Ithird_party tools/convert_qwen4_shi4.cpp $(BUILD)/vk_fit.o $(BUILD)/vk.o -o $@ -lvulkan
+$(BUILD)/convert_qwen4_shi4: tools/convert_qwen4_shi4.cpp $(BUILD)/vk_fit.o $(BUILD)/vk.o $(BUILD)/platform.o $(BUILD)/spv/.stamp
+	$(CXX) $(CXXFLAGS) -Ithird_party tools/convert_qwen4_shi4.cpp $(BUILD)/vk_fit.o $(BUILD)/vk.o $(BUILD)/platform.o -o $@ -lvulkan
 
 $(BUILD)/test_a4: hip/test_a4.cpp $(BUILD)/hsa_rt.o $(BUILD)/hip/a4.hsaco $(BUILD)/hip/gemm.hsaco
 	$(CXX) $(CXXFLAGS) hip/test_a4.cpp $(BUILD)/hsa_rt.o -o $@ $(HSA_LINK)

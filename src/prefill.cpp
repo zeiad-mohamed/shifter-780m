@@ -11,7 +11,9 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#ifdef WITH_HSA
 #include <unistd.h>
+#endif
 
 namespace eng {
 

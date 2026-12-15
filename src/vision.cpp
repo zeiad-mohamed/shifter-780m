@@ -1,14 +1,12 @@
 #include "vision.hpp"
 
+#include "platform.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
-#include <fcntl.h>
 #include <stdexcept>
-#include <sys/mman.h>
-#include <sys/stat.h>
-#include <unistd.h>
 #include <unordered_map>
 
 namespace eng {
@@ -81,32 +79,11 @@ struct GgufTensor {
 };
 
 struct MappedFile {
-  int fd = -1;
+  plat::MappedFile map;
   size_t size = 0;
   const uint8_t *base = nullptr;
 
-  explicit MappedFile(const std::filesystem::path &p) {
-    fd = ::open(p.c_str(), O_RDONLY);
-    if (fd < 0) throw std::runtime_error("cannot open mmproj: " + p.string());
-    struct stat st {};
-    if (::fstat(fd, &st) != 0) {
-      ::close(fd);
-      throw std::runtime_error("fstat failed: " + p.string());
-    }
-    size = size_t(st.st_size);
-    void *m = ::mmap(nullptr, size, PROT_READ, MAP_PRIVATE, fd, 0);
-    if (m == MAP_FAILED) {
-      ::close(fd);
-      throw std::runtime_error("mmap failed: " + p.string());
-    }
-    base = static_cast<const uint8_t *>(m);
-  }
-  ~MappedFile() {
-    if (base) ::munmap(const_cast<uint8_t *>(base), size);
-    if (fd >= 0) ::close(fd);
-  }
-  MappedFile(const MappedFile &) = delete;
-  MappedFile &operator=(const MappedFile &) = delete;
+  explicit MappedFile(const std::filesystem::path &p) : map(p), size(map.size()), base(map.data()) {}
 };
 
 struct VitGemmPush {
@@ -154,7 +131,7 @@ VisionModel::VisionModel(vk::Gpu &gpu, const std::filesystem::path &mmprojPath,
   load_mmproj(mmprojPath);
   if (verbose_) {
     std::fprintf(stderr, "vision: loaded %s (%uL hidden=%u heads=%u merge=%u out=%u, %.1f MB VRAM)\n",
-                 mmprojPath.filename().c_str(), layers_, hidden_, heads_, spatialMerge_,
+                 mmprojPath.filename().string().c_str(), layers_, hidden_, heads_, spatialMerge_,
                  outHidden_, arena_.size / 1e6);
   }
 }

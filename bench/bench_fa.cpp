@@ -3,6 +3,7 @@
 // FP16 Q/K/V, sampled rows checked against exact attention.
 //   build/bench_fa [SPV]
 #include "../src/vk.hpp"
+#include "half.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -18,8 +19,8 @@ struct FaPush {
   uint32_t kbPer = 0, pad = 0;
 };
 
-static double h2d(uint16_t x) { _Float16 f; std::memcpy(&f, &x, 2); return double(f); }
-static uint16_t d2h(float x) { _Float16 f = _Float16(x); uint16_t u; std::memcpy(&u, &f, 2); return u; }
+static double h2d(uint16_t x) { return double(half_to_float(x)); }
+static uint16_t d2h(float x) { return float_to_half(x); }
 
 int main(int argc, char **argv) {
   const char *spv = argc > 1 ? argv[1] : "build/spv/attn_fa.spv";
@@ -92,10 +93,10 @@ int main(int argc, char **argv) {
 
   // Split-K (attn_fa SPLIT = 1 + attn_fa_merge) for short chunks at the end of
   // the context, against the unsplit kernel's FP32 output above.
-  std::string dir = std::string(spv).substr(0, std::string(spv).rfind('/') + 1);
+  const std::filesystem::path dir = std::filesystem::path(spv).parent_path(); // either separator
   auto pipeS = gpu.pipeline(spv, sizeof(FaPush), {0u, 1u});
   struct MergePush { uint64_t part, gate, out; uint32_t splits, T, nh, gateStride; };
-  auto pipeM = gpu.pipeline(dir + "attn_fa_merge.spv", sizeof(MergePush), {0u});
+  auto pipeM = gpu.pipeline(dir / "attn_fa_merge.spv", sizeof(MergePush), {0u});
   for (uint32_t Ts : {5u, 19u, 64u}) {
     for (uint32_t splits : {2u, 7u, 16u}) {
       const uint32_t pos0 = total - Ts, nkb = (pos0 + Ts - 1) / 64 + 1;

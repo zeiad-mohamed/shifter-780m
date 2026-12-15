@@ -304,7 +304,7 @@ void Model::qwen4_init(const std::filesystem::path &spv) {
       pleTable_ = std::make_unique<ple::EngramTable>(ep, pp);
       if (opt_.verbose)
         std::fprintf(stderr, "ple: loaded SSD engram %s (type=%u, rows=%llu, %zu B/row)\n",
-                     ep.filename().c_str(), pleTable_->ggml_type(),
+                     ep.filename().string().c_str(), pleTable_->ggml_type(),
                      (unsigned long long)pleTable_->rows(), pleTable_->row_bytes());
     } else if (opt_.verbose) {
       std::fprintf(stderr, "ple: warning: no engram file found; PLE injection disabled\n");

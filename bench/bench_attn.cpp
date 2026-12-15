@@ -2,6 +2,7 @@
 // range of context lengths, KV in device-local or host (GTT) memory.
 //   build/bench_attn [host]
 #include "../src/vk.hpp"
+#include "half.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -30,7 +31,7 @@ int main(int argc, char **argv) {
   std::uniform_int_distribution<int> d(-2048, 2047);
   std::vector<uint16_t> h(2 * kvBytes / 2);
   std::normal_distribution<float> nd(0.f, 1.f);
-  for (auto &x : h) { _Float16 f = _Float16(nd(rng)); std::memcpy(&x, &f, 2); }
+  for (auto &x : h) x = float_to_half(nd(rng));
   gpu.upload(kv, 0, h.data(), 2 * kvBytes);
   std::vector<float> qf(nh * 256);
   for (auto &x : qf) x = nd(rng) * 2.0f; // peaked enough to make the softmax matter
@@ -61,7 +62,7 @@ int main(int argc, char **argv) {
     std::vector<float> pv(size_t(nh) * chunks * 258);
     gpu.download(part, 0, pv.data(), pv.size() * 4);
     double worst = 0;
-    auto half = [&](size_t i) { _Float16 f; std::memcpy(&f, &h[i], 2); return double(f); };
+    auto half = [&](size_t i) { return double(half_to_float(h[i])); };
     for (uint32_t hd = 0; hd < nh; ++hd) {
       uint32_t kvh = hd / (nh / nkv);
       std::vector<double> sc(n), ref(256, 0.0), got(256, 0.0);

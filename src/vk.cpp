@@ -1,9 +1,14 @@
 #include "vk.hpp"
 
+#include "platform.hpp"
+
+#include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <map>
 
 namespace vk {
 
@@ -22,6 +27,184 @@ bool has_ext(const std::vector<VkExtensionProperties> &all, const char *name) {
       return true;
   return false;
 }
+
+std::string lower(std::string v) {
+  for (auto &c : v)
+    c = char(std::tolower(static_cast<unsigned char>(c)));
+  return v;
+}
+
+// SHIFTER_GPU picks a device by enumeration index or by part of its name.
+// Otherwise prefer the AMD integrated GPU the kernels are written for: on a
+// laptop that also has a discrete GPU it is often not the first device.
+VkPhysicalDevice pick_device(const std::vector<VkPhysicalDevice> &devs) {
+  if (const char *e = std::getenv("SHIFTER_GPU"); e && e[0]) {
+    const std::string want = lower(e);
+    if (std::all_of(want.begin(), want.end(), [](unsigned char c) { return std::isdigit(c); })) {
+      const unsigned long idx = std::stoul(want);
+      if (idx >= devs.size())
+        throw Error("SHIFTER_GPU=" + want + " but there are only " + std::to_string(devs.size()) +
+                    " Vulkan devices");
+      return devs[idx];
+    }
+    for (auto d : devs) {
+      VkPhysicalDeviceProperties p;
+      vkGetPhysicalDeviceProperties(d, &p);
+      if (lower(p.deviceName).find(want) != std::string::npos)
+        return d;
+    }
+    throw Error(std::string("SHIFTER_GPU matches no Vulkan device: ") + e);
+  }
+  VkPhysicalDevice best = devs[0];
+  int bestRank = 99;
+  for (auto d : devs) {
+    VkPhysicalDeviceProperties p;
+    vkGetPhysicalDeviceProperties(d, &p);
+    const bool amd = p.vendorID == 0x1002;
+    int rank = 4;
+    if (p.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU)
+      rank = amd ? 0 : 1;
+    else if (p.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU)
+      rank = amd ? 2 : 3;
+    if (rank < bestRank) {
+      bestRank = rank;
+      best = d;
+    }
+  }
+  return best;
+}
+
+std::string gib(uint64_t bytes) {
+  char b[32];
+  std::snprintf(b, sizeof b, "%.2f GiB", double(bytes) / 1073741824.0);
+  return b;
+}
+} // namespace
+
+// Storage a module declares in the Workgroup class (GLSL `shared`), its local
+// size and whether it uses cooperative matrices. Array lengths may come from
+// specialization constants, so the pipeline's values are applied first.
+ShaderNeeds shader_needs(const std::vector<uint32_t> &w, const std::vector<uint32_t> &spec) {
+  ShaderNeeds out;
+  if (w.size() < 5 || w[0] != 0x07230203u) {
+    out.sharedKnown = false;
+    return out;
+  }
+  std::map<uint32_t, uint32_t> specId;          // constant id -> SpecId
+  std::map<uint32_t, uint32_t> constant;        // resolved integer constants
+  std::map<uint32_t, uint32_t> size;            // type id -> bytes
+  std::map<uint32_t, uint32_t> pointee;         // Workgroup pointer type -> pointee
+  auto known = [&](uint32_t id, uint32_t &v) {
+    auto it = constant.find(id);
+    if (it == constant.end())
+      return false;
+    v = it->second;
+    return true;
+  };
+  for (std::size_t i = 5; i < w.size();) {
+    const uint32_t op = w[i] & 0xFFFFu, n = w[i] >> 16;
+    if (n == 0 || i + n > w.size())
+      break;
+    const uint32_t *a = &w[i + 1];
+    switch (op) {
+    case 10: // OpExtension
+      if (std::strncmp(reinterpret_cast<const char *>(a), "SPV_KHR_cooperative_matrix",
+                       (n - 1) * 4) == 0)
+        out.cooperativeMatrix = true;
+      break;
+    case 16: // OpExecutionMode LocalSize
+      if (n >= 6 && a[1] == 17)
+        out.invocations = a[2] * a[3] * a[4];
+      break;
+    case 71: // OpDecorate SpecId
+      if (n >= 4 && a[1] == 1)
+        specId[a[0]] = a[2];
+      break;
+    case 20: size[a[0]] = 4; break;        // bool counts as 32 bits
+    case 21:
+    case 22: size[a[0]] = a[1] / 8; break; // int, float
+    case 23:
+    case 24: size[a[0]] = size[a[1]] * a[2]; break; // vector, matrix
+    case 28: { // array
+      uint32_t len = 0;
+      if (known(a[2], len) && size.count(a[1]))
+        size[a[0]] = size[a[1]] * len;
+      break;
+    }
+    case 30: { // struct (members laid out back to back)
+      uint32_t total = 0;
+      bool ok = true;
+      for (uint32_t m = 1; m + 1 < n; ++m) {
+        auto it = size.find(a[m]);
+        if (it == size.end())
+          ok = false;
+        else
+          total += it->second;
+      }
+      if (ok)
+        size[a[0]] = total;
+      break;
+    }
+    case 32: // pointer
+      if (a[1] == 4)
+        pointee[a[0]] = a[2];
+      break;
+    case 43: constant[a[1]] = a[2]; break; // OpConstant (low word)
+    case 50: {                             // OpSpecConstant
+      auto it = specId.find(a[1]);
+      constant[a[1]] = (it != specId.end() && it->second < spec.size()) ? spec[it->second] : a[2];
+      break;
+    }
+    case 52: { // OpSpecConstantOp: integer arithmetic, comparisons, Select
+      uint32_t x = 0, y = 0, z = 0;
+      if (n < 6 || !known(a[3], x) || !known(a[4], y))
+        break;
+      switch (a[2]) {
+      case 169: if (n >= 7 && known(a[5], z)) constant[a[1]] = x ? y : z; break;
+      case 170: constant[a[1]] = x == y; break;
+      case 171: constant[a[1]] = x != y; break;
+      case 172: constant[a[1]] = x > y; break;
+      case 174: constant[a[1]] = x >= y; break;
+      case 176: constant[a[1]] = x < y; break;
+      case 178: constant[a[1]] = x <= y; break;
+      case 128: constant[a[1]] = x + y; break;
+      case 130: constant[a[1]] = x - y; break;
+      case 132: constant[a[1]] = x * y; break;
+      case 134: if (y) constant[a[1]] = x / y; break;
+      case 137: if (y) constant[a[1]] = x % y; break;
+      case 194: constant[a[1]] = x >> (y & 31u); break;
+      case 196: constant[a[1]] = x << (y & 31u); break;
+      default: break;
+      }
+      break;
+    }
+    case 59: // OpVariable
+      if (n >= 4 && a[2] == 4) {
+        auto pt = pointee.find(a[0]);
+        auto sz = pt == pointee.end() ? size.end() : size.find(pt->second);
+        if (sz == size.end())
+          out.sharedKnown = false;
+        else
+          out.sharedBytes += sz->second;
+      }
+      break;
+    default: break;
+    }
+    i += n;
+  }
+  return out;
+}
+
+namespace {
+std::vector<uint32_t> read_spirv(const std::filesystem::path &spv) {
+  std::ifstream in(spv, std::ios::binary);
+  if (!in)
+    throw Error("cannot open shader " + spv.string());
+  std::vector<char> code((std::istreambuf_iterator<char>(in)), {});
+  std::vector<uint32_t> words(code.size() / 4);
+  std::memcpy(words.data(), code.data(), words.size() * 4);
+  return words;
+}
 } // namespace
 
 Gpu::Gpu(bool verbose) {
@@ -38,25 +221,40 @@ Gpu::Gpu(bool verbose) {
     throw Error("no Vulkan device");
   std::vector<VkPhysicalDevice> devs(n);
   vkEnumeratePhysicalDevices(instance_, &n, devs.data());
-  phys_ = devs[0];
-  for (auto d : devs) {
-    VkPhysicalDeviceProperties p;
-    vkGetPhysicalDeviceProperties(d, &p);
-    if (p.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ||
-        p.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) {
-      phys_ = d;
-      break;
-    }
-  }
+  phys_ = pick_device(devs);
 
   VkPhysicalDeviceShaderIntegerDotProductProperties dotp{
       VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_PROPERTIES};
-  VkPhysicalDeviceProperties2 props{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &dotp};
+  VkPhysicalDeviceVulkan12Properties p12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES,
+                                         &dotp};
+  VkPhysicalDeviceVulkan11Properties p11{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_PROPERTIES,
+                                         &p12};
+  VkPhysicalDeviceProperties2 props{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &p11};
   vkGetPhysicalDeviceProperties2(phys_, &props);
   info_.name = props.properties.deviceName;
+  info_.vendor = props.properties.vendorID;
+  info_.apiVersion = props.properties.apiVersion;
+  if (info_.apiVersion < VK_API_VERSION_1_3)
+    throw Error("Vulkan device '" + info_.name + "' offers Vulkan " +
+                std::to_string(VK_API_VERSION_MAJOR(info_.apiVersion)) + "." +
+                std::to_string(VK_API_VERSION_MINOR(info_.apiVersion)) +
+                "; 1.3 is required (update the GPU driver, or pick another device with SHIFTER_GPU)");
+  info_.driverName = p12.driverName;
+  info_.driverInfo = p12.driverInfo;
   info_.maxPush = props.properties.limits.maxPushConstantsSize;
+  info_.maxSharedMemory = props.properties.limits.maxComputeSharedMemorySize;
+  info_.maxWorkGroupInvocations = props.properties.limits.maxComputeWorkGroupInvocations;
+  info_.maxAllocation = p11.maxMemoryAllocationSize;
   info_.integerDot4x8Accelerated = dotp.integerDotProduct4x8BitPackedSignedAccelerated;
   tsPeriod_ = props.properties.limits.timestampPeriod;
+  if (const char *ov = std::getenv("SHIFTER_ALLOW_OVER_LIMIT"); ov && ov[0] && ov[0] != '0')
+    allowOverLimit_ = true;
+  // Lower two limits to another driver's values, to exercise its code paths
+  // on this one (AMD's Windows driver: 32768 B shared memory, 2048 MiB).
+  if (const char *e = std::getenv("SHIFTER_MAX_SHARED_BYTES"); e && e[0])
+    info_.maxSharedMemory = std::min<uint32_t>(info_.maxSharedMemory, uint32_t(std::strtoul(e, nullptr, 10)));
+  if (const char *e = std::getenv("SHIFTER_MAX_ALLOC_MIB"); e && e[0])
+    info_.maxAllocation = std::min<uint64_t>(info_.maxAllocation, std::strtoull(e, nullptr, 10) << 20);
 
   uint32_t ne = 0;
   vkEnumerateDeviceExtensionProperties(phys_, nullptr, &ne, nullptr);
@@ -102,6 +300,31 @@ Gpu::Gpu(bool verbose) {
     bool local = mem_.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT;
     (local ? info_.deviceLocalBytes : info_.hostBytes) += mem_.memoryHeaps[i].size;
     (local ? info_.deviceLocalBudget : info_.hostBudget) += budget.heapBudget[i];
+    info_.heaps.push_back("heap " + std::to_string(i) + (local ? " device-local " : " host         ") +
+                          gib(mem_.memoryHeaps[i].size) + ", budget " + gib(budget.heapBudget[i]) +
+                          ", in use " + gib(budget.heapUsage[i]));
+  }
+
+  if (info_.cooperativeMatrix) {
+    auto query = reinterpret_cast<PFN_vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR>(
+        vkGetInstanceProcAddr(instance_, "vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR"));
+    uint32_t nc = 0;
+    if (query && query(phys_, &nc, nullptr) == VK_SUCCESS && nc) {
+      std::vector<VkCooperativeMatrixPropertiesKHR> combos(
+          nc, VkCooperativeMatrixPropertiesKHR{VK_STRUCTURE_TYPE_COOPERATIVE_MATRIX_PROPERTIES_KHR});
+      query(phys_, &nc, combos.data());
+      for (uint32_t i = 0; i < nc; ++i) {
+        const auto &m = combos[i];
+        if (m.MSize != 16 || m.NSize != 16 || m.KSize != 16 || !(m.scope & VK_SCOPE_SUBGROUP_KHR))
+          continue;
+        if (m.AType == VK_COMPONENT_TYPE_FLOAT16_KHR && m.BType == VK_COMPONENT_TYPE_FLOAT16_KHR &&
+            m.CType == VK_COMPONENT_TYPE_FLOAT32_KHR && m.ResultType == VK_COMPONENT_TYPE_FLOAT32_KHR)
+          info_.coopF16 = true;
+        if (m.AType == VK_COMPONENT_TYPE_SINT8_KHR && m.BType == VK_COMPONENT_TYPE_SINT8_KHR &&
+            m.CType == VK_COMPONENT_TYPE_SINT32_KHR && m.ResultType == VK_COMPONENT_TYPE_SINT32_KHR)
+          info_.coopI8 = true;
+      }
+    }
   }
 
   uint32_t nq = 0;
@@ -137,8 +360,39 @@ Gpu::Gpu(bool verbose) {
   const auto &famProps = qf2[family_].queueFamilyProperties;
   const bool isAsyncCompute = !(famProps.queueFlags & VK_QUEUE_GRAPHICS_BIT);
 
-  VkPhysicalDeviceFeatures availFeats{};
-  vkGetPhysicalDeviceFeatures(phys_, &availFeats);
+  // Name what is missing instead of letting vkCreateDevice fail with
+  // VK_ERROR_FEATURE_NOT_PRESENT.
+  VkPhysicalDeviceVulkan13Features a13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+  VkPhysicalDeviceVulkan12Features a12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, &a13};
+  VkPhysicalDeviceVulkan11Features a11{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, &a12};
+  VkPhysicalDeviceFeatures2 a2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &a11};
+  vkGetPhysicalDeviceFeatures2(phys_, &a2);
+  const VkPhysicalDeviceFeatures &availFeats = a2.features;
+  {
+    std::string missing;
+    auto need = [&](VkBool32 have, const char *name) {
+      if (!have)
+        missing += std::string(missing.empty() ? "" : ", ") + name;
+    };
+    need(availFeats.shaderInt64, "shaderInt64");
+    need(availFeats.shaderInt16, "shaderInt16");
+    need(availFeats.shaderFloat64, "shaderFloat64");
+    need(a11.storageBuffer16BitAccess, "storageBuffer16BitAccess");
+    need(a12.bufferDeviceAddress, "bufferDeviceAddress");
+    need(a12.storageBuffer8BitAccess, "storageBuffer8BitAccess");
+    need(a12.shaderInt8, "shaderInt8");
+    need(a12.shaderFloat16, "shaderFloat16");
+    need(a12.scalarBlockLayout, "scalarBlockLayout");
+    need(a12.vulkanMemoryModel, "vulkanMemoryModel");
+    need(a13.synchronization2, "synchronization2");
+    need(a13.subgroupSizeControl, "subgroupSizeControl");
+    need(a13.computeFullSubgroups, "computeFullSubgroups");
+    need(a13.shaderIntegerDotProduct, "shaderIntegerDotProduct");
+    need(a13.maintenance4, "maintenance4");
+    if (!missing.empty())
+      throw Error("Vulkan device '" + info_.name + "' lacks required features: " + missing +
+                  " (update the GPU driver, or pick another device with SHIFTER_GPU)");
+  }
   info_.sparseBuffer = availFeats.sparseBinding && availFeats.sparseResidencyBuffer &&
                        (famProps.queueFlags & VK_QUEUE_SPARSE_BINDING_BIT);
 
@@ -206,6 +460,8 @@ Gpu::Gpu(bool verbose) {
   dci.pQueueCreateInfos = &qci;
   dci.enabledExtensionCount = uint32_t(want.size());
   dci.ppEnabledExtensionNames = want.data();
+  info_.asyncCompute = isAsyncCompute;
+  info_.lowPriority = useLowPrio;
   check(vkCreateDevice(phys_, &dci, nullptr, &device_), "vkCreateDevice");
   vkGetDeviceQueue(device_, family_, 0, &queue_);
   if (canExport_)
@@ -250,12 +506,8 @@ Gpu::Gpu(bool verbose) {
 
   // Persistent disk pipeline cache (speeds up shader creation across runs).
   {
-    const char *xdg = std::getenv("XDG_CACHE_HOME");
-    const char *home = std::getenv("HOME");
-    if (xdg && xdg[0])
-      pipeCachePath_ = std::filesystem::path(xdg) / "shifter-780m" / "pipeline.cache";
-    else if (home && home[0])
-      pipeCachePath_ = std::filesystem::path(home) / ".cache" / "shifter-780m" / "pipeline.cache";
+    if (auto dir = plat::cache_dir(); !dir.empty())
+      pipeCachePath_ = dir / "pipeline.cache";
     std::vector<char> cacheBytes;
     if (!pipeCachePath_.empty()) {
       std::ifstream cin(pipeCachePath_, std::ios::binary);
@@ -275,11 +527,12 @@ Gpu::Gpu(bool verbose) {
     std::fprintf(stderr,
                  "vk: %s, device-local %.2f GiB (budget %.2f), host %.2f GiB (budget %.2f), "
                  "int8 dot accelerated %d, cooperative matrix %d, sparse %d, push %u, "
-                 "queue %s (prio %s)\n",
+                 "shared %u B, max alloc %.2f GiB, queue %s (prio %s)\n",
                  info_.name.c_str(), info_.deviceLocalBytes / 1073741824.0,
                  info_.deviceLocalBudget / 1073741824.0, info_.hostBytes / 1073741824.0,
                  info_.hostBudget / 1073741824.0, info_.integerDot4x8Accelerated,
                  info_.cooperativeMatrix, info_.sparseBuffer, info_.maxPush,
+                 info_.maxSharedMemory, info_.maxAllocation / 1073741824.0,
                  isAsyncCompute ? "async-compute" : "gfx", useLowPrio ? "low" : "medium");
 }
 
@@ -373,8 +626,94 @@ Buffer Gpu::make(std::size_t bytes, VkMemoryPropertyFlags props, uint32_t type, 
   return b;
 }
 
+VkDeviceMemory Gpu::alloc_slab(uint64_t bytes, uint32_t typeBits, uint32_t preferred,
+                               const char *what) {
+  VkMemoryAllocateFlagsInfo mafi{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO};
+  mafi.flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT;
+  VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &mafi};
+  mai.allocationSize = bytes;
+  VkDeviceMemory slab = VK_NULL_HANDLE;
+  VkResult r = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+  // The preferred type first; when its heap is full (a small dedicated
+  // segment on an APU under Windows), any other type the buffer accepts.
+  for (uint32_t pass = 0; pass < 2 && r != VK_SUCCESS; ++pass)
+    for (uint32_t t = 0; t < mem_.memoryTypeCount && r != VK_SUCCESS; ++t) {
+      if (!(typeBits & (1u << t)) || (pass == 0) != (t == preferred))
+        continue;
+      mai.memoryTypeIndex = t;
+      r = vkAllocateMemory(device_, &mai, nullptr, &slab);
+    }
+  if (r != VK_SUCCESS)
+    throw Error(std::string("out of GPU memory allocating ") + what + " (" +
+                std::to_string(bytes >> 20) + " MiB)");
+  return slab;
+}
+
+// A buffer larger than the driver's maxMemoryAllocationSize (2 GiB on AMD's
+// Windows driver, about 4 GiB on RADV): one sparse-binding buffer, fully bound
+// up front to several allocations. Shaders address it like any other buffer.
+Buffer Gpu::alloc_chunked(std::size_t bytes, const char *what) {
+  Buffer b;
+  b.size = bytes;
+  VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+  bci.flags = VK_BUFFER_CREATE_SPARSE_BINDING_BIT;
+  bci.size = bytes;
+  bci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
+              VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
+              VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
+  check(vkCreateBuffer(device_, &bci, nullptr, &b.buffer), what);
+  VkMemoryRequirements req;
+  vkGetBufferMemoryRequirements(device_, b.buffer, &req);
+  uint32_t t = find_memory(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0);
+  const uint64_t align = std::max<uint64_t>(req.alignment, 1);
+  const uint64_t chunk = std::min<uint64_t>(info_.maxAllocation, 1ull << 30) / align * align;
+  if (t == UINT32_MAX || chunk == 0) {
+    vkDestroyBuffer(device_, b.buffer, nullptr);
+    throw Error(std::string("no memory type for ") + what);
+  }
+  std::vector<VkSparseMemoryBind> binds;
+  try {
+    for (uint64_t off = 0; off < req.size; off += chunk) {
+      VkSparseMemoryBind bind{};
+      bind.resourceOffset = off;
+      bind.size = std::min<uint64_t>(chunk, req.size - off);
+      bind.memory = alloc_slab(bind.size, req.memoryTypeBits, t, what);
+      b.sparseSlabs.push_back(bind.memory);
+      binds.push_back(bind);
+    }
+  } catch (...) {
+    for (auto m : b.sparseSlabs)
+      vkFreeMemory(device_, m, nullptr);
+    vkDestroyBuffer(device_, b.buffer, nullptr);
+    throw;
+  }
+  VkSparseBufferMemoryBindInfo bbi{};
+  bbi.buffer = b.buffer;
+  bbi.bindCount = uint32_t(binds.size());
+  bbi.pBinds = binds.data();
+  VkBindSparseInfo bsi{VK_STRUCTURE_TYPE_BIND_SPARSE_INFO};
+  bsi.bufferBindCount = 1;
+  bsi.pBufferBinds = &bbi;
+  check(vkResetFences(device_, 1, &fence_), "vkResetFences");
+  check(vkQueueBindSparse(queue_, 1, &bsi, fence_), "vkQueueBindSparse");
+  check(vkWaitForFences(device_, 1, &fence_, VK_TRUE, UINT64_MAX), "vkWaitForFences");
+  check(vkResetFences(device_, 1, &fence_), "vkResetFences");
+  VkBufferDeviceAddressInfo ai{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO};
+  ai.buffer = b.buffer;
+  b.address = vkGetBufferDeviceAddress(device_, &ai);
+  b.sparseCommitted = bytes;
+  allocated_ += bytes;
+  return b;
+}
+
 Buffer Gpu::alloc(std::size_t bytes, const char *what) {
   bytes = (bytes + 255) & ~std::size_t(255);
+  if (info_.maxAllocation && bytes > info_.maxAllocation) {
+    if (!info_.sparseBuffer)
+      throw Error(std::string(what) + " needs " + gib(bytes) + " in one piece but this driver allows " +
+                  gib(info_.maxAllocation) + " per allocation and has no sparse binding");
+    return alloc_chunked(bytes, what);
+  }
   Buffer b = make(bytes, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, UINT32_MAX, what);
   if (!b.buffer) {
     // Device-local heap is full: GTT (host-visible) memory is the same DRAM on an APU.
@@ -444,6 +783,7 @@ Buffer Gpu::alloc_sparse(std::size_t virtualBytes, const char *what) {
     throw Error(std::string("no device-local sparse memory type for ") + what);
   }
   b.sparseMemType = t;
+  b.sparseTypeBits = req.memoryTypeBits;
   b.sparseAlign = req.alignment;
   VkBufferDeviceAddressInfo ai{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO};
   ai.buffer = b.buffer;
@@ -460,13 +800,7 @@ void Gpu::bind_sparse_slices(Buffer &b, uint32_t nSlices, uint64_t sliceStride,
       (perSlice % b.sparseAlign) != 0)
     throw Error(std::string("unaligned sparse bind for ") + what);
   const uint64_t slabBytes = uint64_t(nSlices) * perSlice;
-  VkMemoryAllocateFlagsInfo mafi{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO};
-  mafi.flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT;
-  VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &mafi};
-  mai.allocationSize = slabBytes;
-  mai.memoryTypeIndex = b.sparseMemType;
-  VkDeviceMemory slab = VK_NULL_HANDLE;
-  check(vkAllocateMemory(device_, &mai, nullptr, &slab), what);
+  VkDeviceMemory slab = alloc_slab(slabBytes, b.sparseTypeBits, b.sparseMemType, what);
 
   std::vector<VkSparseMemoryBind> binds(nSlices);
   for (uint32_t s = 0; s < nSlices; ++s) {
@@ -486,6 +820,9 @@ void Gpu::bind_sparse_slices(Buffer &b, uint32_t nSlices, uint64_t sliceStride,
   check(vkResetFences(device_, 1, &fence_), "vkResetFences");
   check(vkQueueBindSparse(queue_, 1, &bsi, fence_), "vkQueueBindSparse");
   check(vkWaitForFences(device_, 1, &fence_, VK_TRUE, UINT64_MAX), "vkWaitForFences");
+  // The zero-fill below submits with fence_ again, which must be unsignaled:
+  // left signaled, its wait returns at once and the fill races what follows.
+  check(vkResetFences(device_, 1, &fence_), "vkResetFences");
   // Zero newly bound physical pages so uninitialized VRAM (e.g. NaNs) can never
   // enter WMMA tiles or readback paths.
   begin();
@@ -503,7 +840,7 @@ void Gpu::free(Buffer &b) {
   if (b.map)
     vkUnmapMemory(device_, b.memory);
   vkDestroyBuffer(device_, b.buffer, nullptr);
-  if (b.sparse) {
+  if (b.sparse || !b.sparseSlabs.empty()) { // paged KV, or a chunked large buffer
     for (auto m : b.sparseSlabs)
       vkFreeMemory(device_, m, nullptr);
     allocated_ -= b.sparseCommitted;
@@ -665,15 +1002,39 @@ void Gpu::fill_zero_slices(const Buffer &dst, uint32_t nSlices, uint64_t sliceSt
 
 Pipeline Gpu::pipeline(const std::filesystem::path &spv, uint32_t pushBytes,
                        std::vector<uint32_t> specialization) {
-  std::ifstream in(spv, std::ios::binary);
-  if (!in)
-    throw Error("cannot open shader " + spv.string());
-  std::vector<char> code((std::istreambuf_iterator<char>(in)), {});
+  const std::vector<uint32_t> code = read_spirv(spv);
+  const std::string spvName = spv.filename().string();
+  {
+    // The kernels are sized for RADV's limits. Another driver for the same
+    // GPU may allow less; running past a limit is undefined behaviour, so
+    // refuse unless SHIFTER_ALLOW_OVER_LIMIT=1 asks to try it anyway.
+    const ShaderNeeds needs = shader_needs(code, specialization);
+    std::string problem;
+    if (needs.cooperativeMatrix && !info_.cooperativeMatrix)
+      throw Error(spvName + " needs VK_KHR_cooperative_matrix, which '" + info_.name +
+                  "' does not offer with this driver");
+    if (needs.sharedBytes > info_.maxSharedMemory)
+      problem = "declares " + std::to_string(needs.sharedBytes) +
+                " B of workgroup shared memory but the driver allows " +
+                std::to_string(info_.maxSharedMemory) + " B (maxComputeSharedMemorySize)";
+    else if (needs.invocations > info_.maxWorkGroupInvocations)
+      problem = "has " + std::to_string(needs.invocations) +
+                " invocations per workgroup but the driver allows " +
+                std::to_string(info_.maxWorkGroupInvocations);
+    if (!problem.empty()) {
+      if (!allowOverLimit_)
+        throw Error(spvName + " " + problem +
+                    ". Run `engine --doctor` for the full list; SHIFTER_ALLOW_OVER_LIMIT=1 creates the "
+                    "pipeline anyway (outside the Vulkan spec, check results with --check-decode)");
+      std::fprintf(stderr, "vk: warning: %s %s; continuing (SHIFTER_ALLOW_OVER_LIMIT)\n",
+                   spvName.c_str(), problem.c_str());
+    }
+  }
   VkShaderModuleCreateInfo sci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-  sci.codeSize = code.size();
-  sci.pCode = reinterpret_cast<const uint32_t *>(code.data());
+  sci.codeSize = code.size() * 4;
+  sci.pCode = code.data();
   VkShaderModule module;
-  check(vkCreateShaderModule(device_, &sci, nullptr, &module), spv.c_str());
+  check(vkCreateShaderModule(device_, &sci, nullptr, &module), spvName.c_str());
   modules_.push_back(module);
 
   int bucket = 0;
@@ -693,8 +1054,7 @@ Pipeline Gpu::pipeline(const std::filesystem::path &spv, uint32_t pushBytes,
   sub.requiredSubgroupSize = 32;
   VkComputePipelineCreateInfo cpi{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
   bool wantIsa = hasExecProps_ && !dumpIsaFilter_.empty() &&
-                 (dumpIsaFilter_ == "*" ||
-                  spv.filename().string().find(dumpIsaFilter_) != std::string::npos);
+                 (dumpIsaFilter_ == "*" || spvName.find(dumpIsaFilter_) != std::string::npos);
   if (hasExecProps_ && (dumpStats_ || wantIsa)) {
     cpi.flags |= VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;
     if (wantIsa)
@@ -710,10 +1070,10 @@ Pipeline Gpu::pipeline(const std::filesystem::path &spv, uint32_t pushBytes,
   Pipeline p;
   VkPipelineCache cache = (hasExecProps_ && (dumpStats_ || wantIsa)) ? VK_NULL_HANDLE : pipeCache_;
   check(vkCreateComputePipelines(device_, cache, 1, &cpi, nullptr, &p.pipeline),
-        spv.c_str());
+        spvName.c_str());
   pipelines_.push_back(p.pipeline);
   p.push = pushBytes;
-  p.name = spv.filename().string();
+  p.name = spvName;
   p.layout = layouts_[bucket];
   if (hasExecProps_ && (dumpStats_ || wantIsa))
     dump_pipeline_info(p.pipeline, p.name, specialization);
@@ -798,6 +1158,74 @@ void Gpu::dump_pipeline_info(VkPipeline pipe, const std::string &name,
       }
     }
   }
+}
+
+int Gpu::doctor(const std::filesystem::path &spvDir, std::FILE *out) const {
+  std::fprintf(out, "device    %s (vendor 0x%04x)\n", info_.name.c_str(), info_.vendor);
+  std::fprintf(out, "driver    %s %s, Vulkan %u.%u.%u\n", info_.driverName.c_str(),
+               info_.driverInfo.c_str(), VK_API_VERSION_MAJOR(info_.apiVersion),
+               VK_API_VERSION_MINOR(info_.apiVersion), VK_API_VERSION_PATCH(info_.apiVersion));
+  for (const auto &h : info_.heaps)
+    std::fprintf(out, "memory    %s\n", h.c_str());
+  std::fprintf(out, "limits    shared memory %u B, one allocation %s, push constants %u B, "
+                    "%u invocations per workgroup\n",
+               info_.maxSharedMemory, gib(info_.maxAllocation).c_str(), info_.maxPush,
+               info_.maxWorkGroupInvocations);
+  std::fprintf(out, "matrices  VK_KHR_cooperative_matrix %s, FP16 16x16x16 %s, INT8 16x16x16 %s\n",
+               info_.cooperativeMatrix ? "yes" : "NO", info_.coopF16 ? "yes" : "NO",
+               info_.coopI8 ? "yes" : "NO");
+  std::fprintf(out, "queue     %s, %s priority; sparse paged KV %s; packed INT8 dot %s\n",
+               info_.asyncCompute ? "async compute" : "graphics", info_.lowPriority ? "low" : "medium",
+               info_.sparseBuffer ? "yes" : "NO (KV is allocated up front)",
+               info_.integerDot4x8Accelerated ? "accelerated" : "not accelerated");
+
+  std::vector<std::filesystem::path> files;
+  std::error_code ec;
+  for (const auto &e : std::filesystem::directory_iterator(spvDir, ec))
+    if (e.path().extension() == ".spv")
+      files.push_back(e.path());
+  std::sort(files.begin(), files.end());
+  if (files.empty()) {
+    std::fprintf(out, "shaders   none found in %s\n", spvDir.string().c_str());
+    return 1;
+  }
+  int bad = 0;
+  uint32_t maxShared = 0, maxInv = 0;
+  for (const auto &f : files) {
+    const ShaderNeeds n = shader_needs(read_spirv(f));
+    maxShared = std::max(maxShared, n.sharedBytes);
+    maxInv = std::max(maxInv, n.invocations);
+    std::string why;
+    if (n.cooperativeMatrix && !info_.cooperativeMatrix)
+      why = "needs VK_KHR_cooperative_matrix";
+    else if (n.sharedBytes > info_.maxSharedMemory)
+      why = "shared memory " + std::to_string(n.sharedBytes) + " B > " +
+            std::to_string(info_.maxSharedMemory) + " B";
+    else if (n.invocations > info_.maxWorkGroupInvocations)
+      why = std::to_string(n.invocations) + " invocations > " +
+            std::to_string(info_.maxWorkGroupInvocations);
+    if (!why.empty()) {
+      ++bad;
+      std::fprintf(out, "  OVER    %-28s %s\n", f.stem().string().c_str(), why.c_str());
+    }
+  }
+  std::fprintf(out, "shaders   %zu checked at default specialization: largest shared memory %u B, "
+                    "largest workgroup %u\n",
+               files.size(), maxShared, maxInv);
+  if (info_.maxPush < 144)
+    std::fprintf(out, "  OVER    push constants: kernels use up to 144 B, driver allows %u B\n",
+                 info_.maxPush);
+  if (info_.cooperativeMatrix && !(info_.coopF16 && info_.coopI8)) {
+    ++bad;
+    std::fprintf(out, "  OVER    the driver lacks a cooperative matrix type the GEMM and attention "
+                      "kernels use\n");
+  }
+  if (bad)
+    std::fprintf(out, "result    %d kernel(s) exceed what this driver allows; the engine refuses them "
+                      "unless SHIFTER_ALLOW_OVER_LIMIT=1\n", bad);
+  else
+    std::fprintf(out, "result    every kernel fits this driver's limits\n");
+  return bad;
 }
 
 void Gpu::dispatch(const Pipeline &p, const void *push, uint32_t gx, uint32_t gy, uint32_t gz) {

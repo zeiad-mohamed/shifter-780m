@@ -5,10 +5,6 @@
 
 #include <algorithm>
 #include <cstring>
-#include <fcntl.h>
-#include <sys/mman.h>
-#include <sys/stat.h>
-#include <unistd.h>
 
 namespace eng {
 
@@ -78,26 +74,14 @@ DsparkEngine::DsparkEngine(const std::filesystem::path &ggufPath, const std::fil
                            uint64_t targetLmScaleAddr, uint64_t targetTokNormAddr, uint32_t capacity,
                            uint32_t mtpVocab, uint32_t maxPrefillChunk, bool verbose)
     : gpu_(gpu), capacity_(capacity), targetTokNormAddr_(targetTokNormAddr) {
-  int fd = ::open(ggufPath.c_str(), O_RDONLY);
-  if (fd < 0) throw sq::Error("cannot open DSpark draft: " + ggufPath.string());
-  struct stat st {};
-  fstat(fd, &st);
-  std::size_t fsz = std::size_t(st.st_size);
-  void *mapped = mmap(nullptr, fsz, PROT_READ, MAP_SHARED, fd, 0);
-  if (mapped == MAP_FAILED) {
-    ::close(fd);
-    throw sq::Error("mmap failed for " + ggufPath.string());
+  plat::MappedFile mapped;
+  try {
+    mapped = plat::MappedFile(ggufPath);
+  } catch (const std::runtime_error &e) {
+    throw sq::Error(std::string("DSpark draft: ") + e.what());
   }
-  const uint8_t *base = static_cast<const uint8_t *>(mapped);
-  struct Unmap {
-    void *m;
-    std::size_t sz;
-    int fd;
-    ~Unmap() {
-      if (m && m != MAP_FAILED) munmap(m, sz);
-      if (fd >= 0) ::close(fd);
-    }
-  } guard{mapped, fsz, fd};
+  const uint8_t *base = mapped.data();
+  const std::size_t fsz = mapped.size();
 
   Cursor cur{base, base + fsz};
   if (std::memcmp(cur.p, "GGUF", 4) != 0) throw sq::Error("not a GGUF file: " + ggufPath.string());

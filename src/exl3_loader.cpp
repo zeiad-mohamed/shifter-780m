@@ -16,14 +16,10 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
-#include <fcntl.h>
 #include <fstream>
 #include <mutex>
 #include <set>
-#include <sys/mman.h>
-#include <sys/stat.h>
 #include <thread>
-#include <unistd.h>
 
 namespace sq {
 
@@ -308,14 +304,14 @@ void Checkpoint::release_exl3_page_cache() const {
   const uint8_t *embBeg = reinterpret_cast<const uint8_t *>(exl3EmbedTrellis_);
   const size_t embLen = embBeg ? size_t(config_.vocab) * exl3EmbedRowWords_ * sizeof(uint16_t) : 0;
   for (const auto &sh : shards_) {
-    if (sh.fd < 0 || !sh.base || sh.size == 0) continue;
-    if (embBeg && embBeg >= sh.base && embBeg < sh.base + sh.size) {
-      size_t pre = size_t(embBeg - sh.base);
+    if (!sh) continue;
+    if (embBeg && embBeg >= sh.data() && embBeg < sh.data() + sh.size()) {
+      size_t pre = size_t(embBeg - sh.data());
       size_t postOff = pre + embLen;
-      if (pre > 0) posix_fadvise(sh.fd, 0, off_t(pre), POSIX_FADV_DONTNEED);
-      if (postOff < sh.size) posix_fadvise(sh.fd, off_t(postOff), off_t(sh.size - postOff), POSIX_FADV_DONTNEED);
+      if (pre > 0) sh.drop_cache(0, pre);
+      if (postOff < sh.size()) sh.drop_cache(postOff, sh.size() - postOff);
     } else {
-      posix_fadvise(sh.fd, 0, off_t(sh.size), POSIX_FADV_DONTNEED);
+      sh.drop_cache(0, sh.size());
     }
   }
 }
@@ -536,19 +532,13 @@ void Checkpoint::load_exl3_dir(const std::filesystem::path &dir) {
   size_ = 0;
   for (const auto &fn : shardFiles) {
     auto p = dir / fn;
-    int fd = ::open(p.c_str(), O_RDONLY);
-    if (fd < 0) throw Error("EXL3 cannot open shard " + p.string());
-    struct stat sb {};
-    fstat(fd, &sb);
-    std::size_t sz = std::size_t(sb.st_size);
-    void *m = mmap(nullptr, sz, PROT_READ, MAP_SHARED, fd, 0);
-    if (m == MAP_FAILED) {
-      ::close(fd);
-      throw Error("EXL3 mmap failed for " + p.string());
+    try {
+      shards_.emplace_back(p);
+    } catch (const std::runtime_error &e) {
+      throw Error(std::string("EXL3 shard: ") + e.what());
     }
-    const uint8_t *base = static_cast<const uint8_t *>(m);
-    shards_.push_back({fd, base, sz});
-    size_ += sz;
+    const uint8_t *base = shards_.back().data();
+    size_ += shards_.back().size();
 
     uint64_t hdrLen = 0;
     std::memcpy(&hdrLen, base, 8);
@@ -902,7 +892,7 @@ void Checkpoint::load_exl3_dir(const std::filesystem::path &dir) {
 
   double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - tStart).count();
   std::fprintf(stderr, "exl3: loaded %s (%u layers%s, experts=%ubpw, head=%ubpw) in %.2f s\n",
-               dir.filename().c_str(), k.layers, hasMtp_ ? " + MTP" : "",
+               dir.filename().string().c_str(), k.layers, hasMtp_ ? " + MTP" : "",
                weights_.at("text.layers.0.moe.experts.0.gate").exl3Bits,
                weights_.at("text.output_head").exl3Bits, sec);
 }

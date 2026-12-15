@@ -2,6 +2,8 @@
 // See README.md for the format rules this reader enforces.
 #pragma once
 
+#include "platform.hpp"
+
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -110,13 +112,8 @@ private:
   void parse_map(const std::string &json);
   void load_exl3_dir(const std::filesystem::path &dir);
 
-  struct MappedFile {
-    int fd = -1;
-    const uint8_t *base = nullptr;
-    std::size_t size = 0;
-  };
   bool isExl3_ = false;
-  std::vector<MappedFile> shards_;
+  std::vector<plat::MappedFile> shards_;
   std::map<std::string, Bytes> direct_;
   std::map<std::string, std::vector<Bytes>> scatter_;
   std::vector<std::vector<uint8_t>> owned_;
@@ -127,9 +124,9 @@ private:
   uint32_t exl3EmbedK_ = 0;
   std::vector<float> exl3EmbedSigns_;
 
+  plat::MappedFile file_;
   const uint8_t *base_ = nullptr;
   std::size_t size_ = 0;
-  int fd_ = -1;
   std::size_t dataStart_ = 0;
   std::string mapJson_;
   std::map<std::string, uint64_t> table_;               // GGUF name -> offset

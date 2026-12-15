@@ -7,6 +7,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <filesystem>
 #include <stdexcept>
 #include <string>
@@ -29,6 +30,7 @@ struct Buffer {
   bool sparse = false;
   uint32_t sparseMemType = 0;
   VkDeviceSize sparseAlign = 0;
+  uint32_t sparseTypeBits = 0; // memory types the sparse buffer accepts
   std::size_t sparseCommitted = 0;
   std::vector<VkDeviceMemory> sparseSlabs;
 };
@@ -48,7 +50,29 @@ struct Info {
   bool cooperativeMatrix = false;
   bool sparseBuffer = false;
   uint32_t maxPush = 0;
+  // Limits that differ between drivers for the same GPU (RADV on Linux, AMD's
+  // driver on Windows); pipeline() and alloc() check against them.
+  uint32_t maxSharedMemory = 0;         // maxComputeSharedMemorySize
+  uint32_t maxWorkGroupInvocations = 0; // maxComputeWorkGroupInvocations
+  uint64_t maxAllocation = 0;           // maxMemoryAllocationSize
+  bool coopF16 = false; // 16x16x16 FP16 x FP16 -> FP32 at subgroup scope
+  bool coopI8 = false;  // 16x16x16 INT8 x INT8 -> INT32 at subgroup scope
+  bool asyncCompute = false, lowPriority = false;
+  uint32_t vendor = 0, apiVersion = 0;
+  std::string driverName, driverInfo;
+  std::vector<std::string> heaps; // one line per memory heap
 };
+
+// What a compute shader module asks of the device, read from its SPIR-V with
+// the given specialization applied.
+struct ShaderNeeds {
+  uint32_t sharedBytes = 0;   // total Workgroup storage
+  bool sharedKnown = true;    // false when a size could not be resolved
+  uint32_t invocations = 0;   // local size product (0 when not a literal)
+  bool cooperativeMatrix = false;
+};
+ShaderNeeds shader_needs(const std::vector<uint32_t> &spirv,
+                         const std::vector<uint32_t> &specialization = {});
 
 class Gpu {
 public:
@@ -58,6 +82,9 @@ public:
   Gpu &operator=(const Gpu &) = delete;
 
   const Info &info() const { return info_; }
+  // Print the device, the limits above and what every shader in spvDir needs
+  // from them. Returns the number of shaders the device cannot run in spec.
+  int doctor(const std::filesystem::path &spvDir, std::FILE *out) const;
 
   // Device-local (preferred) storage buffer; falls back to host-visible
   // memory when the device-local heap cannot hold it.
@@ -118,6 +145,10 @@ public:
 
 private:
   uint32_t find_memory(uint32_t bits, VkMemoryPropertyFlags want, VkMemoryPropertyFlags avoid);
+  // Allocates from `preferred`, then from any other type in `typeBits`.
+  VkDeviceMemory alloc_slab(uint64_t bytes, uint32_t typeBits, uint32_t preferred, const char *what);
+  Buffer alloc_chunked(std::size_t bytes, const char *what);
+  bool allowOverLimit_ = false;
   Buffer make(std::size_t bytes, VkMemoryPropertyFlags props, uint32_t type, const char *what,
               bool exportable = false);
   bool canExport_ = false;

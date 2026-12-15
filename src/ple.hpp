@@ -2,6 +2,8 @@
 // Hash algorithm directly mirrors qwen-780m/native/ple-hash.hpp (exact llama.cpp qwen4exp spec).
 #pragma once
 
+#include "platform.hpp"
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -11,16 +13,13 @@
 #include <cstdint>
 #include <cstring>
 #include <exception>
-#include <fcntl.h>
 #include <filesystem>
 #include <functional>
 #include <limits>
 #include <mutex>
 #include <stdexcept>
 #include <string>
-#include <sys/stat.h>
 #include <thread>
-#include <unistd.h>
 #include <unordered_map>
 #include <vector>
 
@@ -120,16 +119,6 @@ inline float bf16_to_f32(uint16_t h) noexcept {
 inline constexpr int8_t kvalues_iq4nl[16] = {
     -127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113};
 
-inline void pread_exact(int fd, void *buf, size_t n, uint64_t off) {
-  size_t done = 0;
-  while (done < n) {
-    ssize_t r = ::pread(fd, static_cast<char *>(buf) + done, n - done, off_t(off + done));
-    if (r < 0 && errno == EINTR) continue;
-    if (r <= 0) throw std::runtime_error("PLE pread failed at offset " + std::to_string(off));
-    done += size_t(r);
-  }
-}
-
 inline void dequant_row(uint32_t ggmlType, const uint8_t *src, uint32_t k, float *dst) {
   if (ggmlType == 8u) { // Q8_0: 34 B / 32 vals
     const uint32_t nb = k / 32u;
@@ -214,25 +203,13 @@ inline size_t row_bytes(uint32_t ggmlType, uint32_t k) {
 // SSD-backed GGUF reader for per_layer_token_embd.weight.
 class EngramTable {
 public:
-  EngramTable(const std::filesystem::path &path, const Params &params) : params_(params) {
-    fd_ = ::open(path.c_str(), O_RDONLY);
-    if (fd_ < 0)
-      throw std::runtime_error("cannot open PLE engram file: " + path.string());
-    struct stat st {};
-    if (fstat(fd_, &st) != 0) {
-      ::close(fd_);
-      fd_ = -1;
-      throw std::runtime_error("fstat failed for PLE engram file: " + path.string());
-    }
-    fileSize_ = uint64_t(st.st_size);
+  EngramTable(const std::filesystem::path &path, const Params &params)
+      : params_(params), file_(path), fileSize_(file_.size()) {
     parse_gguf_header();
     start_pool();
   }
 
-  ~EngramTable() {
-    stop_pool();
-    if (fd_ >= 0) ::close(fd_);
-  }
+  ~EngramTable() { stop_pool(); }
   EngramTable(const EngramTable &) = delete;
   EngramTable &operator=(const EngramTable &) = delete;
 
@@ -261,7 +238,7 @@ public:
       uint8_t raw[256];
       uint64_t row = uint64_t(rowIds[h]);
       if (row >= rows_) throw std::runtime_error("PLE row out of range");
-      detail::pread_exact(fd_, raw, rowBytes_, dataOffset_ + row * rowBytes_);
+      file_.read_exact(raw, rowBytes_, dataOffset_ + row * rowBytes_);
       detail::dequant_row(type_, raw, headDim_, slot.vec.data() + h * headDim_);
     });
     slot.tok = int32_t(token);
@@ -320,7 +297,7 @@ public:
         parallel_for_locked(nJobs, [&](size_t idx) {
           uint8_t raw[256];
           const Job &j = jobs[idx];
-          detail::pread_exact(fd_, raw, rowBytes_, dataOffset_ + j.row * rowBytes_);
+          file_.read_exact(raw, rowBytes_, dataOffset_ + j.row * rowBytes_);
           detail::dequant_row(type_, raw, headDim_,
                               dst + uint64_t(j.t) * H + uint64_t(j.h) * headDim_);
         });
@@ -373,7 +350,7 @@ public:
       uint32_t u = order[idx];
       uint64_t row = uint64_t(uniqRows[u]);
       if (row >= rows_) throw std::runtime_error("PLE row out of range");
-      detail::pread_exact(fd_, raw, rowBytes_, dataOffset_ + row * rowBytes_);
+      file_.read_exact(raw, rowBytes_, dataOffset_ + row * rowBytes_);
       detail::dequant_row(type_, raw, headDim_, &uniqFloats[uint64_t(u) * headDim_]);
     });
 
@@ -391,7 +368,7 @@ private:
   void parse_gguf_header() {
     std::vector<uint8_t> hdr(64 * 1024);
     size_t toRead = size_t(std::min<uint64_t>(hdr.size(), fileSize_));
-    detail::pread_exact(fd_, hdr.data(), toRead, 0);
+    file_.read_exact(hdr.data(), toRead, 0);
     const uint8_t *p = hdr.data(), *end = hdr.data() + toRead;
     auto get_u32 = [&]() {
       uint32_t v;
@@ -554,7 +531,7 @@ private:
   };
 
   Params params_;
-  int fd_ = -1;
+  plat::RandomReadFile file_;
   uint64_t fileSize_ = 0;
   uint64_t dataOffset_ = 0;
   uint64_t rows_ = 0;

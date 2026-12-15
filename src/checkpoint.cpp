@@ -3,11 +3,7 @@
 #include <nlohmann/json.hpp>
 
 #include <cstring>
-#include <fcntl.h>
 #include <regex>
-#include <sys/mman.h>
-#include <sys/stat.h>
-#include <unistd.h>
 
 namespace sq {
 
@@ -104,31 +100,17 @@ Checkpoint::Checkpoint(const std::filesystem::path &path) {
     load_exl3_dir(path);
     return;
   }
-  fd_ = ::open(path.c_str(), O_RDONLY);
-  if (fd_ < 0)
-    throw Error("cannot open " + path.string());
-  struct stat st;
-  fstat(fd_, &st);
-  size_ = std::size_t(st.st_size);
-  void *m = mmap(nullptr, size_, PROT_READ, MAP_SHARED, fd_, 0);
-  if (m == MAP_FAILED)
-    throw Error("mmap failed for " + path.string());
-  base_ = static_cast<const uint8_t *>(m);
+  try {
+    file_ = plat::MappedFile(path);
+  } catch (const std::runtime_error &e) {
+    throw Error(e.what());
+  }
+  base_ = file_.data();
+  size_ = file_.size();
   parse_header();
 }
 
-Checkpoint::~Checkpoint() {
-  if (base_)
-    munmap(const_cast<uint8_t *>(base_), size_);
-  if (fd_ >= 0)
-    ::close(fd_);
-  for (auto &s : shards_) {
-    if (s.base)
-      munmap(const_cast<uint8_t *>(s.base), s.size);
-    if (s.fd >= 0)
-      ::close(s.fd);
-  }
-}
+Checkpoint::~Checkpoint() = default;
 
 void Checkpoint::parse_header() {
   Cursor c{base_, base_ + size_};
