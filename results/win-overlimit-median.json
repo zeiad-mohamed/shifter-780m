@@ -1,0 +1,198 @@
+{
+ "system": "Windows 11",
+ "sections": {
+  "gemm (SQ/INT8 128x64)": {
+   "metrics": {
+    "gdn.in    #x#  T=#": [
+     8.73,
+     "ms"
+    ],
+    "attn.in    #x#  T=#": [
+     7.645,
+     "ms"
+    ],
+    "gdn.out    #x#  T=#": [
+     5.437,
+     "ms"
+    ],
+    "attn.out   #x#  T=#": [
+     5.467,
+     "ms"
+    ]
+   },
+   "runs": 5,
+   "output": "gdn.in    12288x2048  T=1024    8.697 ms   5.93 TOPS  exact\nattn.in    9216x2048  T=1024    7.645 ms   5.06 TOPS  exact\ngdn.out    2048x4096  T=1024    5.552 ms   3.09 TOPS  exact\nattn.out   2048x4096  T=1024    5.572 ms   3.08 TOPS  exact\n"
+  },
+  "gemm_i8 (INT8 128x128)": {
+   "metrics": {
+    "gdn.in    #x#  T=#": [
+     8.671,
+     "ms"
+    ],
+    "attn.in    #x#  T=#": [
+     7.528,
+     "ms"
+    ],
+    "gdn.out    #x#  T=#": [
+     4.05,
+     "ms"
+    ],
+    "attn.out   #x#  T=#": [
+     4.744,
+     "ms"
+    ]
+   },
+   "runs": 5,
+   "output": "gdn.in    12288x2048  T=1024    8.657 ms   5.95 TOPS  exact\nattn.in    9216x2048  T=1024    7.487 ms   5.16 TOPS  exact\ngdn.out    2048x4096  T=1024    3.928 ms   4.37 TOPS  exact\nattn.out   2048x4096  T=1024    4.721 ms   3.64 TOPS  exact\n"
+  },
+  "moe (grouped expert GEMMs)": {
+   "metrics": {
+    "gate/up  #x#": [
+     10.055,
+     "ms"
+    ],
+    "down     #x#": [
+     8.459,
+     "ms"
+    ]
+   },
+   "runs": 5,
+   "output": "records 8192, max tokens per expert 48\ngate/up  1024x2048   10.105 ms   3.40 TOPS  exact (1837 checked)\ndown     2048x512     8.462 ms   2.03 TOPS  exact (3507 checked)\n"
+  },
+  "attn_fa (prefill FlashAttention)": {
+   "metrics": {
+    "chunk #:": [
+     3.18,
+     "ms"
+    ],
+    "chunk #: [2]": [
+     8.18,
+     "ms"
+    ],
+    "chunk #: [3]": [
+     13.07,
+     "ms"
+    ],
+    "chunk #: [4]": [
+     18.1,
+     "ms"
+    ],
+    "chunk #: [5]": [
+     22.91,
+     "ms"
+    ],
+    "chunk #: [6]": [
+     27.76,
+     "ms"
+    ],
+    "chunk #: [7]": [
+     32.93,
+     "ms"
+    ],
+    "chunk #: [8]": [
+     38.21,
+     "ms"
+    ],
+    "#K prefill, one layer:": [
+     164.8,
+     "ms"
+    ],
+    "split T=# @#: # splits x # blocks,": [
+     4.094,
+     "ms"
+    ],
+    "split T=# @#: # splits x # blocks, [2]": [
+     2.277,
+     "ms"
+    ],
+    "split T=# @#: # splits x # blocks, [3]": [
+     1.783,
+     "ms"
+    ],
+    "split T=# @#: # splits x # blocks, [4]": [
+     0.034,
+     "ms"
+    ],
+    "split T=# @#: # splits x # blocks, [5]": [
+     3.9,
+     "ms"
+    ],
+    "split T=# @#: # splits x # blocks, [6]": [
+     3.661,
+     "ms"
+    ],
+    "split T=# @#: # splits x # blocks, [7]": [
+     8.988,
+     "ms"
+    ],
+    "split T=# @#: # splits x # blocks, [8]": [
+     6.13,
+     "ms"
+    ],
+    "split T=# @#: # splits x # blocks, [9]": [
+     5.936,
+     "ms"
+    ]
+   },
+   "runs": 5,
+   "output": "chunk 0: 3.21 ms\nchunk 1: 8.28 ms\nchunk 2: 13.03 ms\nchunk 3: 18.16 ms\nchunk 4: 23.14 ms\nchunk 5: 27.57 ms\nchunk 6: 32.91 ms\nchunk 7: 38.51 ms\n8K prefill, one layer: 164.8 ms (3.34 TFLOPS useful)\nworst sampled relative error 4.01e-04\nsplit T=5 @8187: 2 splits x 64 blocks, 4.012 ms, rel err vs unsplit 1.88e-04\nsplit T=5 @8187: 7 splits x 19 blocks, 2.207 ms, rel err vs unsplit 2.55e-04\nsplit T=5 @8187: 16 splits x 8 blocks, 1.736 ms, rel err vs unsplit 2.82e-04\nsplit T=19 @8173: 2 splits x 64 blocks, 0.033 ms, rel err vs unsplit 1.79e-04\nsplit T=19 @8173: 7 splits x 19 blocks, 3.777 ms, rel err vs unsplit 2.59e-04\nsplit T=19 @8173: 16 splits x 8 blocks, 3.566 ms, rel err vs unsplit 2.88e-04\nsplit T=64 @8128: 2 splits x 64 blocks, 8.800 ms, rel err vs unsplit 1.69e-04\nsplit T=64 @8128: 7 splits x 19 blocks, 6.032 ms, rel err vs unsplit 2.54e-04\nsplit T=64 @8128: 16 splits x 8 blocks, 5.902 ms, rel err vs unsplit 2.82e-04\n"
+  },
+  "attn_dec (decode attention)": {
+   "metrics": {
+    "n   #": [
+     24.0,
+     "us"
+    ],
+    "n  #": [
+     54.9,
+     "us"
+    ],
+    "n  # [2]": [
+     77.1,
+     "us"
+    ],
+    "n  # [3]": [
+     135.9,
+     "us"
+    ],
+    "n  # [4]": [
+     205.1,
+     "us"
+    ],
+    "n  # [5]": [
+     251.1,
+     "us"
+    ],
+    "n  # [6]": [
+     254.8,
+     "us"
+    ],
+    "n  # [7]": [
+     286.0,
+     "us"
+    ],
+    "n  # [8]": [
+     327.3,
+     "us"
+    ],
+    "n  # [9]": [
+     413.7,
+     "us"
+    ],
+    "n #": [
+     581.8,
+     "us"
+    ],
+    "n # [2]": [
+     760.1,
+     "us"
+    ]
+   },
+   "runs": 5,
+   "output": "n   300      24.1 us    25.5 GB/s  rel err 4.12e-07\nn  1024      56.8 us    36.9 GB/s  rel err 5.27e-07\nn  2048      77.8 us    53.9 GB/s  rel err 5.15e-07\nn  3072     119.6 us    52.6 GB/s  rel err 4.38e-07\nn  4096     220.9 us    38.0 GB/s  rel err 4.57e-07\nn  4352     255.3 us    34.9 GB/s  rel err 4.56e-07\nn  4608     255.0 us    37.0 GB/s  rel err 5.84e-07\nn  5120     286.3 us    36.6 GB/s  rel err 5.19e-07\nn  6144     324.3 us    38.8 GB/s  rel err 5.06e-07\nn  8192     400.7 us    41.9 GB/s  rel err 5.39e-07\nn 12288     563.8 us    44.6 GB/s  rel err 6.24e-07\nn 16384     741.0 us    45.3 GB/s  rel err 6.14e-07\n"
+  }
+ },
+ "doctor": "device    AMD Radeon 780M Graphics (vendor 0x1002)\ndriver    AMD proprietary driver 26.11.2 (LLPC), Vulkan 1.4.359\nmemory    heap 0 device-local 15.78 GiB, budget 14.99 GiB, in use 0.00 GiB\nmemory    heap 1 host         7.89 GiB, budget 7.49 GiB, in use 0.00 GiB\nmemory    heap 2 device-local 0.25 GiB, budget 0.24 GiB, in use 0.00 GiB\nlimits    shared memory 32768 B, one allocation 2.00 GiB, push constants 256 B, 1024 invocations per workgroup\nmatrices  VK_KHR_cooperative_matrix yes, FP16 16x16x16 yes, INT8 16x16x16 yes\nqueue     async compute, low priority; sparse paged KV yes; packed INT8 dot accelerated\n  OVER    attn_fa                      shared memory 55296 B > 32768 B\n  OVER    fit_rows                     shared memory 49184 B > 32768 B\n  OVER    gdn_rec_b                    shared memory 59520 B > 32768 B\n  OVER    qwen4_qsa_fa                 shared memory 55552 B > 32768 B\nshaders   105 checked at default specialization: largest shared memory 59520 B, largest workgroup 512\nresult    4 kernel(s) exceed what this driver allows; the engine refuses them unless SHIFTER_ALLOW_OVER_LIMIT=1",
+ "device": "AMD Radeon 780M Graphics (vendor 0x1002)",
+ "driver": "AMD proprietary driver 26.11.2 (LLPC), Vulkan 1.4.359"
+}

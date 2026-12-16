@@ -1,0 +1,119 @@
+{
+ "system": "Windows 11",
+ "sections": {
+  "gemm (SQ/INT8 128x64)": {
+   "metrics": {
+    "gdn.in    #x#  T=#": [
+     8.872,
+     "ms"
+    ],
+    "attn.in    #x#  T=#": [
+     7.709,
+     "ms"
+    ],
+    "gdn.out    #x#  T=#": [
+     5.41,
+     "ms"
+    ],
+    "attn.out   #x#  T=#": [
+     5.495,
+     "ms"
+    ]
+   },
+   "output": "gdn.in    12288x2048  T=1024    8.872 ms   5.81 TOPS  exact\nattn.in    9216x2048  T=1024    7.709 ms   5.01 TOPS  exact\ngdn.out    2048x4096  T=1024    5.410 ms   3.18 TOPS  exact\nattn.out   2048x4096  T=1024    5.495 ms   3.13 TOPS  exact\n"
+  },
+  "gemm_i8 (INT8 128x128)": {
+   "metrics": {
+    "gdn.in    #x#  T=#": [
+     8.659,
+     "ms"
+    ],
+    "attn.in    #x#  T=#": [
+     7.557,
+     "ms"
+    ],
+    "gdn.out    #x#  T=#": [
+     4.016,
+     "ms"
+    ],
+    "attn.out   #x#  T=#": [
+     4.854,
+     "ms"
+    ]
+   },
+   "output": "gdn.in    12288x2048  T=1024    8.659 ms   5.95 TOPS  exact\nattn.in    9216x2048  T=1024    7.557 ms   5.11 TOPS  exact\ngdn.out    2048x4096  T=1024    4.016 ms   4.28 TOPS  exact\nattn.out   2048x4096  T=1024    4.854 ms   3.54 TOPS  exact\n"
+  },
+  "moe (grouped expert GEMMs)": {
+   "metrics": {
+    "gate/up  #x#": [
+     10.046,
+     "ms"
+    ],
+    "down     #x#": [
+     8.506,
+     "ms"
+    ]
+   },
+   "output": "records 8192, max tokens per expert 48\ngate/up  1024x2048   10.046 ms   3.42 TOPS  exact (1837 checked)\ndown     2048x512     8.506 ms   2.02 TOPS  exact (3507 checked)\n"
+  },
+  "attn_fa (prefill FlashAttention)": {
+   "error": "exit code 3221226505"
+  },
+  "attn_dec (decode attention)": {
+   "metrics": {
+    "n   #": [
+     24.0,
+     "us"
+    ],
+    "n  #": [
+     57.3,
+     "us"
+    ],
+    "n  # [2]": [
+     69.6,
+     "us"
+    ],
+    "n  # [3]": [
+     135.7,
+     "us"
+    ],
+    "n  # [4]": [
+     202.5,
+     "us"
+    ],
+    "n  # [5]": [
+     259.9,
+     "us"
+    ],
+    "n  # [6]": [
+     246.8,
+     "us"
+    ],
+    "n  # [7]": [
+     275.7,
+     "us"
+    ],
+    "n  # [8]": [
+     313.8,
+     "us"
+    ],
+    "n  # [9]": [
+     431.6,
+     "us"
+    ],
+    "n #": [
+     581.2,
+     "us"
+    ],
+    "n # [2]": [
+     731.3,
+     "us"
+    ]
+   },
+   "output": "n   300      24.0 us    25.6 GB/s  rel err 4.12e-07\nn  1024      57.3 us    36.6 GB/s  rel err 5.27e-07\nn  2048      69.6 us    60.3 GB/s  rel err 5.15e-07\nn  3072     135.7 us    46.4 GB/s  rel err 4.38e-07\nn  4096     202.5 us    41.4 GB/s  rel err 4.57e-07\nn  4352     259.9 us    34.3 GB/s  rel err 4.56e-07\nn  4608     246.8 us    38.2 GB/s  rel err 5.84e-07\nn  5120     275.7 us    38.0 GB/s  rel err 5.19e-07\nn  6144     313.8 us    40.1 GB/s  rel err 5.06e-07\nn  8192     431.6 us    38.9 GB/s  rel err 5.39e-07\nn 12288     581.2 us    43.3 GB/s  rel err 6.24e-07\nn 16384     731.3 us    45.9 GB/s  rel err 6.14e-07\n"
+  }
+ },
+ "doctor": "device    AMD Radeon 780M Graphics (vendor 0x1002)\ndriver    AMD proprietary driver 26.11.2 (LLPC), Vulkan 1.4.359\nmemory    heap 0 device-local 15.78 GiB, budget 14.99 GiB, in use 0.00 GiB\nmemory    heap 1 host         7.89 GiB, budget 7.49 GiB, in use 0.00 GiB\nmemory    heap 2 device-local 0.25 GiB, budget 0.24 GiB, in use 0.00 GiB\nlimits    shared memory 32768 B, one allocation 2.00 GiB, push constants 256 B, 1024 invocations per workgroup\nmatrices  VK_KHR_cooperative_matrix yes, FP16 16x16x16 yes, INT8 16x16x16 yes\nqueue     async compute, low priority; sparse paged KV yes; packed INT8 dot accelerated\n  OVER    attn_fa                      shared memory 55296 B > 32768 B\n  OVER    fit_rows                     shared memory 49184 B > 32768 B\n  OVER    gdn_rec_b                    shared memory 59520 B > 32768 B\n  OVER    qwen4_qsa_fa                 shared memory 55552 B > 32768 B\nshaders   105 checked at default specialization: largest shared memory 59520 B, largest workgroup 512\nresult    4 kernel(s) exceed what this driver allows; the engine refuses them unless SHIFTER_ALLOW_OVER_LIMIT=1",
+ "device": "AMD Radeon 780M Graphics (vendor 0x1002)",
+ "driver": "AMD proprietary driver 26.11.2 (LLPC), Vulkan 1.4.359"
+}

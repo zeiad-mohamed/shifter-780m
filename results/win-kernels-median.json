@@ -1,0 +1,123 @@
+{
+ "system": "Windows 11",
+ "sections": {
+  "gemm (SQ/INT8 128x64)": {
+   "metrics": {
+    "gdn.in    #x#  T=#": [
+     8.715,
+     "ms"
+    ],
+    "attn.in    #x#  T=#": [
+     7.693,
+     "ms"
+    ],
+    "gdn.out    #x#  T=#": [
+     5.411,
+     "ms"
+    ],
+    "attn.out   #x#  T=#": [
+     5.388,
+     "ms"
+    ]
+   },
+   "runs": 5,
+   "output": "gdn.in    12288x2048  T=1024    8.687 ms   5.93 TOPS  exact\nattn.in    9216x2048  T=1024    7.693 ms   5.02 TOPS  exact\ngdn.out    2048x4096  T=1024    5.562 ms   3.09 TOPS  exact\nattn.out   2048x4096  T=1024    5.482 ms   3.13 TOPS  exact\n"
+  },
+  "gemm_i8 (INT8 128x128)": {
+   "metrics": {
+    "gdn.in    #x#  T=#": [
+     8.673,
+     "ms"
+    ],
+    "attn.in    #x#  T=#": [
+     7.549,
+     "ms"
+    ],
+    "gdn.out    #x#  T=#": [
+     4.067,
+     "ms"
+    ],
+    "attn.out   #x#  T=#": [
+     4.657,
+     "ms"
+    ]
+   },
+   "runs": 5,
+   "output": "gdn.in    12288x2048  T=1024    8.659 ms   5.95 TOPS  exact\nattn.in    9216x2048  T=1024    7.549 ms   5.12 TOPS  exact\ngdn.out    2048x4096  T=1024    4.149 ms   4.14 TOPS  exact\nattn.out   2048x4096  T=1024    4.657 ms   3.69 TOPS  exact\n"
+  },
+  "moe (grouped expert GEMMs)": {
+   "metrics": {
+    "gate/up  #x#": [
+     10.106,
+     "ms"
+    ],
+    "down     #x#": [
+     8.46,
+     "ms"
+    ]
+   },
+   "runs": 5,
+   "output": "records 8192, max tokens per expert 48\ngate/up  1024x2048   10.085 ms   3.41 TOPS  exact (1837 checked)\ndown     2048x512     8.435 ms   2.04 TOPS  exact (3507 checked)\n"
+  },
+  "attn_fa (prefill FlashAttention)": {
+   "error": "error: attn_fa.spv declares 55296 B of workgroup shared memory but the driver allows 32768 B (maxComputeSharedMemorySize). Run `engine --doctor` for the full list; SHIFTER_ALLOW_OVER_LIMIT=1 creates the pipeline anyway (outside the Vulkan spec, check results with --check-decode)"
+  },
+  "attn_dec (decode attention)": {
+   "metrics": {
+    "n   #": [
+     24.0,
+     "us"
+    ],
+    "n  #": [
+     54.0,
+     "us"
+    ],
+    "n  # [2]": [
+     75.6,
+     "us"
+    ],
+    "n  # [3]": [
+     115.4,
+     "us"
+    ],
+    "n  # [4]": [
+     204.0,
+     "us"
+    ],
+    "n  # [5]": [
+     250.7,
+     "us"
+    ],
+    "n  # [6]": [
+     254.6,
+     "us"
+    ],
+    "n  # [7]": [
+     285.6,
+     "us"
+    ],
+    "n  # [8]": [
+     313.1,
+     "us"
+    ],
+    "n  # [9]": [
+     415.5,
+     "us"
+    ],
+    "n #": [
+     574.5,
+     "us"
+    ],
+    "n # [2]": [
+     754.2,
+     "us"
+    ]
+   },
+   "runs": 5,
+   "output": "n   300      24.0 us    25.6 GB/s  rel err 4.12e-07\nn  1024      55.4 us    37.8 GB/s  rel err 5.27e-07\nn  2048      71.3 us    58.8 GB/s  rel err 5.15e-07\nn  3072     110.6 us    56.9 GB/s  rel err 4.38e-07\nn  4096     206.8 us    40.6 GB/s  rel err 4.57e-07\nn  4352     251.4 us    35.5 GB/s  rel err 4.56e-07\nn  4608     246.0 us    38.4 GB/s  rel err 5.84e-07\nn  5120     285.6 us    36.7 GB/s  rel err 5.19e-07\nn  6144     330.8 us    38.0 GB/s  rel err 5.06e-07\nn  8192     418.5 us    40.1 GB/s  rel err 5.39e-07\nn 12288     580.4 us    43.4 GB/s  rel err 6.24e-07\nn 16384     751.8 us    44.6 GB/s  rel err 6.14e-07\n"
+  }
+ },
+ "doctor": "device    AMD Radeon 780M Graphics (vendor 0x1002)\ndriver    AMD proprietary driver 26.11.2 (LLPC), Vulkan 1.4.359\nmemory    heap 0 device-local 15.78 GiB, budget 14.99 GiB, in use 0.00 GiB\nmemory    heap 1 host         7.89 GiB, budget 7.49 GiB, in use 0.00 GiB\nmemory    heap 2 device-local 0.25 GiB, budget 0.24 GiB, in use 0.00 GiB\nlimits    shared memory 32768 B, one allocation 2.00 GiB, push constants 256 B, 1024 invocations per workgroup\nmatrices  VK_KHR_cooperative_matrix yes, FP16 16x16x16 yes, INT8 16x16x16 yes\nqueue     async compute, low priority; sparse paged KV yes; packed INT8 dot accelerated\n  OVER    attn_fa                      shared memory 55296 B > 32768 B\n  OVER    fit_rows                     shared memory 49184 B > 32768 B\n  OVER    gdn_rec_b                    shared memory 59520 B > 32768 B\n  OVER    qwen4_qsa_fa                 shared memory 55552 B > 32768 B\nshaders   105 checked at default specialization: largest shared memory 59520 B, largest workgroup 512\nresult    4 kernel(s) exceed what this driver allows; the engine refuses them unless SHIFTER_ALLOW_OVER_LIMIT=1",
+ "device": "AMD Radeon 780M Graphics (vendor 0x1002)",
+ "driver": "AMD proprietary driver 26.11.2 (LLPC), Vulkan 1.4.359"
+}
