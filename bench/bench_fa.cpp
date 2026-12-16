@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <exception>
 #include <cstring>
 #include <random>
 #include <vector>
@@ -22,7 +23,7 @@ struct FaPush {
 static double h2d(uint16_t x) { return double(half_to_float(x)); }
 static uint16_t d2h(float x) { return float_to_half(x); }
 
-int main(int argc, char **argv) {
+int main(int argc, char **argv) try {
   const char *spv = argc > 1 ? argv[1] : "build/spv/attn_fa.spv";
   vk::Gpu gpu;
   const uint32_t cap = 8192, nkv = 2, nh = 16, T = 1024, total = 8192, GS = nh * 256;
@@ -132,4 +133,7 @@ int main(int argc, char **argv) {
       gpu.free(ob2);
     }
   }
+} catch (const std::exception &e) {
+  std::fprintf(stderr, "error: %s\n", e.what());
+  return 1;
 }

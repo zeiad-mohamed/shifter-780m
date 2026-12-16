@@ -18,6 +18,7 @@ import json
 import os
 import platform
 import re
+import statistics
 import subprocess
 import sys
 
@@ -82,14 +83,23 @@ def record(args):
     for name, binary, rel, env in KERNELS:
         cmd = [os.path.join(build, binary + EXE)] + [
             os.path.join(build, a) if a.endswith(".spv") else a for a in rel]
-        code, out, err = run(cmd, env)
-        if code != 0:
-            last = (err.strip().splitlines() or [f"exit code {code}"])[-1]
-            rec["sections"][name] = {"error": last}
-            print(f"{name}: FAILED: {last}")
+        samples, outputs, failed = {}, [], None
+        for _ in range(max(1, args.repeat)):
+            code, out, err = run(cmd, env)
+            if code != 0:
+                failed = (err.strip().splitlines() or [f"exit code {code} (0x{code & 0xFFFFFFFF:08X})"])[-1]
+                break
+            outputs.append(out)
+            for key, (value, unit) in metrics(out).items():
+                samples.setdefault(key, ([], unit))[0].append(value)
+        if failed:
+            rec["sections"][name] = {"error": failed}
+            print(f"{name}: FAILED: {failed}")
             continue
-        rec["sections"][name] = {"metrics": metrics(out), "output": out}
-        print(f"{name}: {len(rec['sections'][name]['metrics'])} figures")
+        # The median shrugs off both a slow run and a single implausibly fast GPU timestamp.
+        mid = {key: (statistics.median(values), unit) for key, (values, unit) in samples.items()}
+        rec["sections"][name] = {"metrics": mid, "runs": len(outputs), "output": outputs[-1]}
+        print(f"{name}: {len(mid)} figures, median of {len(outputs)} runs")
 
     if args.model and args.ids_file:
         with open(args.ids_file, "r", encoding="utf-8") as f:
@@ -163,6 +173,8 @@ def main():
     ap.add_argument("--out", help="write the recording to this JSON file")
     ap.add_argument("--model", help="checkpoint for an end-to-end prefill/decode timing")
     ap.add_argument("--ids-file", help="comma-separated prompt token IDs for --model")
+    ap.add_argument("--repeat", type=int, default=5,
+                    help="runs per kernel benchmark; each figure is the median (default 5)")
     ap.add_argument("--gen", type=int, default=128, help="tokens to decode after the prompt (default 128)")
     ap.add_argument("--engine-args", default="", help='extra engine flags, e.g. "--spec-k 3 --mtp-vocab 65536"')
     ap.add_argument("--compare", nargs=2, metavar=("A.json", "B.json"), help="compare two recordings")

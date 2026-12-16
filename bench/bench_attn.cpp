@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <exception>
 #include <cstdlib>
 #include <cstring>
 #include <random>
@@ -17,7 +18,7 @@ struct AttnPush {
   uint32_t nh, nkv, n, capacity, chunks;
 };
 
-int main(int argc, char **argv) {
+int main(int argc, char **argv) try {
   bool host = argc > 1 && !std::strcmp(argv[1], "host");
   const char *spv = argc > 2 ? argv[2] : "build/spv/attn_dec.spv";
   const uint32_t CH = argc > 3 ? uint32_t(std::atoi(argv[3])) : 128;
@@ -96,4 +97,7 @@ int main(int argc, char **argv) {
     }
     std::printf("n %5u  %8.1f us  %6.1f GB/s  rel err %.2e\n", n, us, gbs, worst);
   }
+} catch (const std::exception &e) {
+  std::fprintf(stderr, "error: %s\n", e.what());
+  return 1;
 }

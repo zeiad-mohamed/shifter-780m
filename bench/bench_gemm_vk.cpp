@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstdio>
+#include <exception>
 #include <cstring>
 #include <random>
 #include <vector>
@@ -16,7 +17,7 @@ struct GemmPush {
   uint32_t K, rows, rowsPerExpert, rowBase, T, ldy, yCol, wuStride, wuRow0;
 };
 
-int main(int argc, char **argv) {
+int main(int argc, char **argv) try {
   const char *spv = argc > 1 ? argv[1] : "build/spv/gemm.spv";
   vk::Gpu gpu;
   const uint32_t T = 1024, Rec = 4608;
@@ -67,4 +68,7 @@ int main(int argc, char **argv) {
                 2.0 * s.N * s.K * T / (ms * 1e9), bad ? "MISMATCH" : "exact");
     gpu.free(wb); gpu.free(sb); gpu.free(yb);
   }
+} catch (const std::exception &e) {
+  std::fprintf(stderr, "error: %s\n", e.what());
+  return 1;
 }

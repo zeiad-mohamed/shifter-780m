@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <exception>
 #include <cstdlib>
 #include <cstring>
 #include <random>
@@ -24,7 +25,7 @@ static int sq4_weight(const uint8_t *blk, uint32_t e) {
   return (2 * code + int(st & 1)) << (st >> 1);
 }
 
-int main(int argc, char **argv) {
+int main(int argc, char **argv) try {
   const char *spv = argc > 1 ? argv[1] : "build/spv/gemm.spv";
   vk::Gpu gpu;
   const uint32_t T = 1024, E = 256, TOPK = 8, Rec = 4608;
@@ -93,4 +94,7 @@ int main(int argc, char **argv) {
                 bad ? "MISMATCH" : "exact", checked);
     gpu.free(rb); gpu.free(wb); gpu.free(sb); gpu.free(yb);
   }
+} catch (const std::exception &e) {
+  std::fprintf(stderr, "error: %s\n", e.what());
+  return 1;
 }
