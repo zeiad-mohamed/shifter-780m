@@ -60,7 +60,7 @@ cd shifter-780m
 
 make -j$(nproc)                                   # builds build/engine + SPIR-V shaders
 uv venv .venv && uv pip install --python .venv/bin/python \
-  numpy tokenizers jinja2 pillow huggingface_hub
+  numpy "tokenizers<1" jinja2 pillow huggingface_hub
 ```
 
 ### 2. Download a model from Hugging Face

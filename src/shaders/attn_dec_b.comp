@@ -22,6 +22,14 @@ layout(push_constant, scalar) uniform P {
   uint nh, nkv, pos0, capacity, chunks;
 } p;
 layout(buffer_reference, std430, buffer_reference_align = 8) buffer F2 { vec2 v[]; };
+// AMD's Windows shader compiler (LLPC, driver 26.11.2) crashes while compiling
+// this kernel when the O accumulators start from a constant. Windows builds
+// define SHIFTER_LLPC, which starts them from a run-time zero instead.
+#ifdef SHIFTER_LLPC
+#define O_ZERO float(p.chunks >> 31)
+#else
+#define O_ZERO 0.0
+#endif
 
 const uint G = 8u;
 const uint CHUNK = 128u;
@@ -182,8 +190,8 @@ void main() {
   // Wave sg owns 32 head dims [sg*32 .. sg*32+31] and loops kb=0..nkb-1 with zero WG barriers.
   coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> o[NQT][2];
   [[unroll]] for (uint qt = 0; qt < NQT; ++qt) {
-    o[qt][0] = coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>(0.0);
-    o[qt][1] = coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>(0.0);
+    o[qt][0] = coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>(O_ZERO);
+    o[qt][1] = coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>(O_ZERO);
   }
 
   uint vCol = sg * 4u + lc;

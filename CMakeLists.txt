@@ -63,6 +63,13 @@ if(WIN32)
 endif()
 
 # ---- Shaders: same glslc flags as src/shaders/build.sh ----
+# Windows builds add SHIFTER_LLPC: source-level workarounds for AMD's Windows
+# shader compiler. Without it the SPIR-V is identical to the Makefile build.
+option(SHIFTER_LLPC_WORKAROUNDS "Compile shaders with workarounds for AMD's Windows driver" ${WIN32})
+set(SHADER_DEFINES)
+if(SHIFTER_LLPC_WORKAROUNDS)
+  list(APPEND SHADER_DEFINES -DSHIFTER_LLPC=1)
+endif()
 file(GLOB SHADER_SOURCES CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/src/shaders/*.comp")
 file(GLOB SHADER_INCLUDES CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/src/shaders/*.glsl")
 set(SPV_DIR "${CMAKE_BINARY_DIR}/spv")
@@ -73,7 +80,7 @@ foreach(src ${SHADER_SOURCES})
   add_custom_command(
     OUTPUT "${out}"
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${SPV_DIR}"
-    COMMAND "${GLSLC}" --target-env=vulkan1.3 -O "-I${CMAKE_SOURCE_DIR}/src/shaders" "${src}" -o "${out}"
+    COMMAND "${GLSLC}" --target-env=vulkan1.3 -O ${SHADER_DEFINES} "-I${CMAKE_SOURCE_DIR}/src/shaders" "${src}" -o "${out}"
     DEPENDS "${src}" ${SHADER_INCLUDES}
     VERBATIM)
   list(APPEND SPV_FILES "${out}")

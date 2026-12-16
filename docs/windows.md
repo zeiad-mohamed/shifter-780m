@@ -1,10 +1,9 @@
 # Windows
 
-`shifter-780m` builds and starts on Windows 10/11 x64. The host side (file
-mapping, engram reads, caches, server, build) is ported and tested. **Speed on
-Windows has not been measured**: the kernels have only ever run on Mesa RADV,
-and one driver limit described below may block three of them. Run the two
-checks in [Verify speed](#verify-speed-against-linux) before relying on it.
+`shifter-780m` builds with MSVC and runs on Windows 11 x64. Inkling-2-Mini
+loads, serves and answers correctly through `serve.py`. **It is not yet as fast
+as on Linux**, and Qwen3.6 / Qwen4 prefill is blocked by a driver limit. See
+[Measured on Windows](#measured-on-windows) for the numbers and what is open.
 
 - **Getting started:** [`../README.md`](../README.md)
 - **Engine internals:** [`../ARCHITECTURE.md`](../ARCHITECTURE.md) · [`../PERFORMANCE.md`](../PERFORMANCE.md)
@@ -60,14 +59,50 @@ ways forward:
 
 ---
 
+## Measured on Windows
+
+One machine: Ryzen 7 PRO 8845HS, Radeon 780M, 24 + 16 GB DDR5-5600, AMD driver
+26.11.2 (LLPC), MSVC 19.44. The Linux column is the published figure from
+[`../PERFORMANCE.md`](../PERFORMANCE.md) and [`inkling2.md`](inkling2.md),
+taken on a different machine, so ratios near 0.9 may be hardware.
+
+| What | Linux (published) | Windows |
+|---|---:|---:|
+| `gemm_i8` 128x128, `gdn.in` / `attn.in` | 6.57 / 5.62 TOPS | 5.9 / 5.1 TOPS |
+| MoE GEMMs, gate-up / down | 4.04 / 2.53 TOPS | 3.4 / 2.0 TOPS |
+| `attn_fa`, 8K, one layer | 70.1-75.4 ms | 165 ms (needs `SHIFTER_ALLOW_OVER_LIMIT=1`) |
+| Inkling-2-Mini decode, no drafter | 18.9 tok/s | 16.8 tok/s |
+| Inkling-2-Mini prefill | 702-715 tok/s at 4K | 399 tok/s at 6.3K, through `serve.py` |
+
+What was found:
+
+- **Driver limits.** `maxComputeSharedMemorySize` is 32,768 B and one
+  allocation is capped at 2 GiB, as expected from AMD's source. The chunked
+  allocation path works: Inkling's 17 GiB loads across two heaps.
+- **A compiler crash.** LLPC crashes (access violation in `amdvlk64.dll`) while
+  compiling `attn_dec_b`, `inkling_attn_b` and `qwen4_qsa_attn_b`. Starting
+  their O accumulators from a run-time zero avoids it; CMake does that on
+  Windows with `-DSHIFTER_LLPC=1` (`SHIFTER_LLPC_WORKAROUNDS`). Without the
+  define the SPIR-V is byte-identical to the Linux build.
+- **Why `attn_fa` is slow.** Under LLPC the matrix loads from workgroup shared
+  memory are the bottleneck, not register spills or load-to-use latency. An
+  experimental variant that loads K and V tiles straight from the caches runs
+  in 89 ms per layer, uses 28,672 B of shared memory (inside the limit) and
+  matches the reference. It is not in the tree yet; `gdn_rec_b` and
+  `qwen4_qsa_fa` need the same kind of work, and so do Inkling's prefill
+  kernels.
+
+---
+
 ## Requirements
 
 - AMD Software: Adrenalin Edition, recent enough to offer Vulkan 1.3 and
   `VK_KHR_cooperative_matrix` on the Radeon 780M.
 - [Vulkan SDK](https://vulkan.lunarg.com/) (headers, loader, `glslc`), CMake 3.20+, Ninja.
-- A C++20 compiler. MinGW-w64 GCC is the tested one (cross-compiled, run under
-  Wine). MSVC and clang-cl are untested.
-- Python 3 with the packages from the README.
+- A C++20 compiler. MSVC 19.44 (Visual Studio 2022 Build Tools) builds the
+  tree without changes; MinGW-w64 GCC cross-compiles it. clang-cl is untested.
+- Python 3 with the packages from the README. `tokenizers` 1.0 removed an API
+  `serve.py` uses, so install `"tokenizers<1"`.
 
 ### Memory
 
@@ -79,6 +114,9 @@ has to fit in the sum. `engine --doctor` prints each heap and its budget.
 |---|---:|---|
 | Inkling-2-Mini | ~17 GiB | 48 GB RAM or more, or 32 GB with an 8 GB UMA frame buffer (8 + 12 shared) |
 | Qwen3.6 / Qwen4 | ~22-23 GiB | 64 GB RAM, or 32 GB with a 16 GB UMA frame buffer (16 + 8 shared, little headroom) |
+
+The 40 GB test machine reported heaps of 15.78, 7.89 and 0.25 GiB; Inkling's
+17 GiB loaded across the first two.
 
 The driver also limits one allocation (2 GiB in AMD's source). Larger buffers
 are split over several allocations behind one sparse-bound buffer.
@@ -95,7 +133,7 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build                      # build\engine.exe + build\spv\*.spv
 
 uv venv .venv
-uv pip install --python .venv\Scripts\python.exe numpy tokenizers jinja2 pillow huggingface_hub
+uv pip install --python .venv\Scripts\python.exe numpy "tokenizers<1" jinja2 pillow huggingface_hub
 ```
 
 `-DSHIFTER_BUILD_CONVERTERS=ON` also builds the SHI4 checkpoint converters.
