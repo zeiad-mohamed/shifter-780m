@@ -89,7 +89,7 @@ add_custom_target(shaders ALL DEPENDS ${SPV_FILES})
 
 # ---- Kernel microbenchmarks ----
 if(SHIFTER_BUILD_BENCH)
-  foreach(b bench_attn bench_fa bench_gemm_vk bench_moe_vk)
+  foreach(b bench_attn bench_fa bench_gemm_vk bench_moe_vk bench_fold bench_mem bench_barrier bench_gemv)
     add_executable(${b} bench/${b}.cpp)
     target_link_libraries(${b} PRIVATE shifter_vk)
   endforeach()

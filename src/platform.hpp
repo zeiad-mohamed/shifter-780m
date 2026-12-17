@@ -56,6 +56,19 @@ private:
   uint64_t size_ = 0;
 };
 
+// Copies n bytes at src, which lie inside a live MappedFile, straight from
+// the file without going through the OS file cache. Returns false when src is
+// not inside a mapping or the platform has no use for it, and the caller
+// copies from memory instead.
+//
+// Windows only. A model read through its mapping stays in the file cache,
+// and Windows hands out free memory before it reclaims cache: with the cache
+// holding as many GiB as the model, the GPU buffers allocated last are left
+// with whatever physical memory remains. On a machine whose memory modules
+// differ in size, that is the part running single-channel, at half the
+// bandwidth. Linux gives page cache back as soon as anything asks for memory.
+bool read_uncached(void *dst, const void *src, std::size_t n);
+
 // Per-user cache directory for this program, or empty when the environment
 // names none: $XDG_CACHE_HOME/shifter-780m or ~/.cache/shifter-780m on POSIX,
 // %LOCALAPPDATA%\shifter-780m on Windows.

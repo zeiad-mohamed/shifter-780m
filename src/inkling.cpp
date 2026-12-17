@@ -1184,6 +1184,7 @@ std::vector<float> Model::inkling_step(uint32_t token, int stopAfter) {
   const uint64_t S = scratch_.address;
   auto R = [&](const char *n) { return S + off_[n]; };
   stamps_.clear();
+  const auto cpu0 = std::chrono::steady_clock::now();
   gpu_.begin();
   stamp("start");
   gpu_.copy(io_, 0, scratch_, off_["tmp"], H * 4);
@@ -1273,7 +1274,9 @@ std::vector<float> Model::inkling_step(uint32_t token, int stopAfter) {
     }
   }
   gpu_.host_barrier();
+  const auto cpu1 = std::chrono::steady_clock::now();
   gpu_.submit_wait();
+  const auto cpu2 = std::chrono::steady_clock::now();
   ++pos_;
 
   if (opt_.timing) {
@@ -1281,6 +1284,9 @@ std::vector<float> Model::inkling_step(uint32_t token, int stopAfter) {
     timing_.clear();
     for (std::size_t k = 1; k < stamps_.size(); ++k) timing_[stamps_[k]] += (ts[k] - ts[k - 1]) / 1e6;
     timing_["total"] = ts.back() / 1e6;
+    // CPU side of the step: recording the command buffer, then submit + wait.
+    timing_["cpu.record"] = std::chrono::duration<double, std::milli>(cpu1 - cpu0).count();
+    timing_["cpu.wait"] = std::chrono::duration<double, std::milli>(cpu2 - cpu1).count();
   }
   if (opt_.trace) {
     trace_.resize(uint64_t(lastVisit + 1) * H);

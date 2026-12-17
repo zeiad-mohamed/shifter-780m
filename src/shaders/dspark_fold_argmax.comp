@@ -31,9 +31,18 @@ void main() {
   float x = -1e30;
   if (alive) {
     // Hoist scalar row loads before dot products to hide DRAM latency.
+#ifdef SHIFTER_LLPC
+    // AMD's Windows compiler turns each lane-0 conditional load into its own
+    // branch that waits for the load, three DRAM round trips in a row. Loading
+    // in every lane (the same cache line) keeps them in flight together.
+    float preBase = F32(p.base).v[row];
+    float preBias = F32(p.foldBias).v[row];
+    float preScale = bf16_at(p.scaleOut, row);
+#else
     float preBase = (l == 0u) ? F32(p.base).v[row] : 0.0;
     float preBias = (l == 0u) ? F32(p.foldBias).v[row] : 0.0;
     float preScale = (l == 0u) ? bf16_at(p.scaleOut, row) : 0.0;
+#endif
 
     uint64_t g = row;
     V4 W = V4(p.w + g * p.K);

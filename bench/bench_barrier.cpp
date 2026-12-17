@@ -16,14 +16,17 @@ int main() {
     for (int i = 0; i < n; ++i) {
       gpu.dispatch(pipe, un, 1);
       if (mode >= 1) gpu.barrier();
-      if (mode == 2) gpu.write_ts(1 + i % 8);
+      // One query per write: a query written twice without a reset never
+      // becomes available on AMD's Windows driver and the read below hangs.
+      if (mode == 2) gpu.write_ts(uint32_t(1 + i));
     }
-    gpu.write_ts(9);
+    const uint32_t last = mode == 2 ? uint32_t(n + 1) : 1u;
+    gpu.write_ts(last);
     std::fprintf(stderr, "recorded\n");
     gpu.submit_wait();
     std::fprintf(stderr, "done\n");
-    auto ts = gpu.read_ts(10);
+    auto ts = gpu.read_ts(last + 1);
     std::fprintf(stderr, "%s: %.1f us per dispatch\n", mode == 0 ? "dispatch only" : mode == 1 ? "dispatch+barrier" : "dispatch+barrier+timestamp",
-                ts[9] / 1e3 / n);
+                ts[last] / 1e3 / n);
   }
 }

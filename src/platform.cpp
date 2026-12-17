@@ -2,9 +2,12 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <cstring>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <vector>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -60,10 +63,40 @@ HANDLE open_read(const std::filesystem::path &path, DWORD flags) {
 }
 } // namespace
 
+namespace {
+// Live mappings and, for each, a second handle that reads the same file
+// unbuffered (see read_uncached in platform.hpp).
+struct Mapped {
+  const uint8_t *base;
+  std::size_t size;
+  HANDLE direct;
+};
+std::mutex mappedMutex;
+std::vector<Mapped> mappedFiles;
+constexpr std::size_t directAlign = 4096;     // a multiple of every common sector size
+constexpr std::size_t directBounce = 8u << 20;
+} // namespace
+
 MappedFile::MappedFile(const std::filesystem::path &path) {
+  // Opened before the mapping exists: with no other user of the file, an
+  // unbuffered open also makes Windows drop what the cache holds of it.
+  HANDLE direct = INVALID_HANDLE_VALUE;
+  if (const char *e = std::getenv("SHIFTER_CACHED_LOAD"); !(e && e[0] && e[0] != '0'))
+    direct = open_read(path, FILE_FLAG_NO_BUFFERING | FILE_FLAG_SEQUENTIAL_SCAN);
   HANDLE f = open_read(path, FILE_FLAG_SEQUENTIAL_SCAN);
-  if (f == INVALID_HANDLE_VALUE)
+  if (f == INVALID_HANDLE_VALUE) {
+    if (direct != INVALID_HANDLE_VALUE)
+      CloseHandle(direct);
     fail("cannot open", path);
+  }
+  struct CloseDirect { // on any failure below
+    HANDLE &h;
+    bool armed = true;
+    ~CloseDirect() {
+      if (armed && h != INVALID_HANDLE_VALUE)
+        CloseHandle(h);
+    }
+  } closeDirect{direct};
   LARGE_INTEGER sz{};
   if (!GetFileSizeEx(f, &sz) || sz.QuadPart <= 0) {
     CloseHandle(f);
@@ -84,9 +117,22 @@ MappedFile::MappedFile(const std::filesystem::path &path) {
   size_ = std::size_t(sz.QuadPart);
   file_ = from_handle(f);
   mapping_ = from_handle(m);
+  closeDirect.armed = false;
+  std::lock_guard<std::mutex> lock(mappedMutex);
+  mappedFiles.push_back({base_, size_, direct});
 }
 
 void MappedFile::reset() noexcept {
+  if (base_) {
+    std::lock_guard<std::mutex> lock(mappedMutex);
+    for (std::size_t i = 0; i < mappedFiles.size(); ++i)
+      if (mappedFiles[i].base == base_) {
+        if (mappedFiles[i].direct != INVALID_HANDLE_VALUE)
+          CloseHandle(mappedFiles[i].direct);
+        mappedFiles.erase(mappedFiles.begin() + std::ptrdiff_t(i));
+        break;
+      }
+  }
   if (base_)
     UnmapViewOfFile(base_);
   if (mapping_)
@@ -107,6 +153,45 @@ void MappedFile::drop_cache(std::size_t off, std::size_t len) const {
   // effect removes its pages from the working set. They stay on the standby
   // list, which Windows reclaims on demand, like a dropped page cache.
   VirtualUnlock(const_cast<uint8_t *>(base_) + off, len);
+}
+
+bool read_uncached(void *dst, const void *src, std::size_t n) {
+  // Small reads are not worth a disk round trip and do not fill the cache.
+  if (n < (1u << 20))
+    return false;
+  std::lock_guard<std::mutex> lock(mappedMutex);
+  const auto *s = static_cast<const uint8_t *>(src);
+  const Mapped *m = nullptr;
+  for (const Mapped &c : mappedFiles)
+    if (s >= c.base && s + n <= c.base + c.size)
+      m = &c;
+  if (!m || m->direct == INVALID_HANDLE_VALUE)
+    return false;
+  // Unbuffered reads need an aligned buffer, offset and length: read whole
+  // aligned blocks into a bounce buffer and copy out the part asked for.
+  static void *bounce = VirtualAlloc(nullptr, directBounce, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+  if (!bounce)
+    return false;
+  const uint64_t off = uint64_t(s - m->base);
+  std::size_t done = 0;
+  while (done < n) {
+    const uint64_t at = off + done, block = at / directAlign * directAlign;
+    const std::size_t skip = std::size_t(at - block);
+    const std::size_t want = std::min<std::size_t>(directBounce, (skip + (n - done) + directAlign - 1) / directAlign * directAlign);
+    OVERLAPPED ov{};
+    ov.Offset = DWORD(block & 0xFFFFFFFFu);
+    ov.OffsetHigh = DWORD(block >> 32);
+    DWORD got = 0;
+    if (!ReadFile(m->direct, bounce, DWORD(want), &got, &ov) || got <= skip) {
+      // Whatever went wrong, the mapping still has the bytes.
+      std::memcpy(static_cast<char *>(dst) + done, s + done, n - done);
+      return true;
+    }
+    const std::size_t take = std::min<std::size_t>(got - skip, n - done);
+    std::memcpy(static_cast<char *>(dst) + done, static_cast<const char *>(bounce) + skip, take);
+    done += take;
+  }
+  return true;
 }
 
 namespace {
@@ -244,6 +329,8 @@ void RandomReadFile::read_exact(void *buf, std::size_t n, uint64_t off) const {
     done += std::size_t(r);
   }
 }
+
+bool read_uncached(void *, const void *, std::size_t) { return false; }
 
 std::filesystem::path cache_dir() {
   const char *xdg = std::getenv("XDG_CACHE_HOME");

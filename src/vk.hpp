@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <stdexcept>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -40,6 +41,7 @@ struct Pipeline {
   VkPipelineLayout layout = VK_NULL_HANDLE;
   uint32_t push = 0;
   std::string name;
+  std::string label; // name plus specialization constants, for SHIFTER_PROFILE
 };
 
 struct Info {
@@ -176,6 +178,25 @@ private:
   uint32_t layoutPush_[5] = {16, 32, 64, 128, 256};
   VkQueryPool timestamps_ = VK_NULL_HANDLE;
   double tsPeriod_ = 1.0;
+  // SHIFTER_PROFILE=1: a barrier and a timestamp after every dispatch, summed
+  // per kernel and printed when the device is destroyed. Slower than a normal
+  // run (kernels no longer overlap), so only for finding where time goes.
+  bool profile_ = false;
+  VkQueryPool prof_ = VK_NULL_HANDLE;
+  uint32_t profN_ = 0;
+  std::vector<std::string> profLabel_;
+  struct ProfAcc { double ns = 0; uint64_t calls = 0; };
+  std::map<std::string, ProfAcc> profAcc_;
+  // SHIFTER_PROBE_MEM=<spv dir>: after the first submitted dispatch, time a
+  // streaming read of every buffer and report the DRAM bandwidth behind each.
+  struct AllocRec { std::string what; uint64_t address = 0, bytes = 0; uint32_t type = 0; };
+  std::vector<AllocRec> allocLog_;
+  std::string probeDir_;
+  bool sawDispatch_ = false, probed_ = false;
+  void probe_memory();
+  void prof_begin();
+  void prof_mark(const std::string &label);
+  void prof_collect();
   VkPhysicalDeviceMemoryProperties mem_{};
   Buffer staging_;
   bool recording_ = false;

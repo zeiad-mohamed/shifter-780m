@@ -71,8 +71,12 @@ taken on a different machine, so ratios near 0.9 may be hardware.
 | `gemm_i8` 128x128, `gdn.in` / `attn.in` | 6.57 / 5.62 TOPS | 5.9 / 5.1 TOPS |
 | MoE GEMMs, gate-up / down | 4.04 / 2.53 TOPS | 3.4 / 2.0 TOPS |
 | `attn_fa`, 8K, one layer | 70.1-75.4 ms | 165 ms (needs `SHIFTER_ALLOW_OVER_LIMIT=1`) |
-| Inkling-2-Mini decode, no drafter | 18.9 tok/s | 16.8 tok/s |
-| Inkling-2-Mini prefill | 702-715 tok/s at 4K | 399 tok/s at 6.3K, through `serve.py` |
+| Inkling-2-Mini decode, short context / at 4K | 18.9 / 17.6 tok/s | 18.0 / 16.6 tok/s |
+| Inkling-2-Mini prefill, 4,000 tokens | 702-715 tok/s | 446 tok/s |
+| DSpark `markov.fold` at 4K | 4.81 ms | 4.9-5.0 ms |
+
+The three Inkling rows are with a 16 GB UMA frame buffer and uncached model
+loading (see "Where the model lands in memory").
 
 What was found:
 
@@ -91,6 +95,10 @@ What was found:
   matches the reference. It is not in the tree yet; `gdn_rec_b` and
   `qwen4_qsa_fa` need the same kind of work, and so do Inkling's prefill
   kernels.
+- **Where prefill time goes.** Decode and the drafter are memory-bound and
+  land within a few percent of Linux. Prefill is compute-bound and is not:
+  the int8 and SHI4 GEMMs and the FP16 attention kernels are slower under
+  LLPC. `SHIFTER_PROFILE=1` prints the time per kernel.
 
 ---
 
@@ -117,6 +125,27 @@ has to fit in the sum. `engine --doctor` prints each heap and its budget.
 
 The 40 GB test machine reported heaps of 15.78, 7.89 and 0.25 GiB; Inkling's
 17 GiB loaded across the first two.
+
+#### Where the model lands in memory
+
+GPU buffers are ordinary system memory, and not all of it is equally fast.
+With two modules of different size (24 + 16 GB on the test machine) part of
+the memory runs single-channel, and the GPU reads it at half the bandwidth
+(about 40 instead of 80 GB/s). Windows hands out free memory before it
+reclaims file cache. A model read through its mapping stays in the file cache
+on the fast memory, and the buffers allocated last (all of the prefill
+activations, the drafter) get the slow part: prefill's memory-bound stages and
+the whole drafter then run at half speed.
+
+The engine therefore reads weights on Windows with unbuffered I/O, which
+keeps the model out of the file cache. `SHIFTER_CACHED_LOAD=1` goes back to
+reading through the mapping. To see what a machine does:
+
+- `SHIFTER_PROBE_MEM=build\spv` times a GPU read of every buffer after the
+  first step and lists the ones in slow memory.
+- `build\bench_mem 20` does the same for 20 GiB of fresh allocations.
+
+Matched modules do not have a slow part to begin with.
 
 The driver also limits one allocation (2 GiB in AMD's source). Larger buffers
 are split over several allocations behind one sparse-bound buffer.
@@ -196,9 +225,15 @@ SHIFTER_MAX_SHARED_BYTES=32768 SHIFTER_MAX_ALLOC_MIB=2048 build/engine --doctor
 | `SHIFTER_GPU` | Vulkan device to use: enumeration index or part of the device name |
 | `SHIFTER_ALLOW_OVER_LIMIT=1` | Create pipelines that exceed a device limit instead of refusing |
 | `SHIFTER_MAX_SHARED_BYTES`, `SHIFTER_MAX_ALLOC_MIB` | Lower the two limits, to emulate another driver |
+| `SHIFTER_CACHED_LOAD=1` | Read weights through the file cache, as on Linux |
+| `SHIFTER_PROBE_MEM=<spv dir>` | Report the read bandwidth of the memory behind every buffer |
+| `SHIFTER_PROFILE=1` | Print GPU time per kernel at exit (any platform) |
+| `SHIFTER_DUMP_ALLOC=1` | Print the memory types and where each allocation went (any platform) |
 
-One thing to watch that Linux does not have:
+Things to watch that Linux does not have:
 
+- **`ENGINE_GPU_QUEUE=gfx` does not work.** Long submissions on the graphics
+  queue end in a device-lost error; the default compute queue is fine.
 - **GPU timeout (TDR).** Windows resets a GPU that does not respond within
   about 2 seconds. Prefill submits `--layers-per-submit` layers (default 2) of
   a `--chunk` (default 4096) at a time. If long prompts end in a device-lost

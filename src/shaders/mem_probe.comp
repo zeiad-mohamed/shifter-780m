@@ -1,0 +1,17 @@
+#version 460
+// Memory probe: streams through a buffer (64 B per thread, 16 KiB per
+// workgroup) so the run time measures the DRAM bandwidth behind it.
+#include "common.glsl"
+layout(local_size_x = 256) in;
+layout(push_constant, scalar) uniform P {
+  uint64_t buf, outp;
+  uint stride, pad_; // bytes between the 64 B each thread reads: 64 = streaming
+} p;
+
+void main() {
+  uint g = gl_GlobalInvocationID.x;
+  V4 b = V4(p.buf + uint64_t(g) * uint64_t(p.stride));
+  uvec4 s = b.v[0] + b.v[1] + b.v[2] + b.v[3];
+  uint t = subgroupAdd(s.x ^ s.y ^ s.z ^ s.w);
+  if (gl_LocalInvocationID.x == 0u) U32(p.outp).v[gl_WorkGroupID.x] = t;
+}

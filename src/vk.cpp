@@ -20,6 +20,7 @@ void check(VkResult r, const char *what) {
 namespace {
 constexpr std::size_t stagingBytes = 64ull << 20;
 constexpr uint32_t maxTimestamps = 2048;
+constexpr uint32_t maxProfile = 32768;
 
 bool has_ext(const std::vector<VkExtensionProperties> &all, const char *name) {
   for (auto &e : all)
@@ -296,6 +297,10 @@ Gpu::Gpu(bool verbose) {
   VkPhysicalDeviceMemoryProperties2 mp2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2,
                                         &budget};
   vkGetPhysicalDeviceMemoryProperties2(phys_, &mp2);
+  if (std::getenv("SHIFTER_DUMP_ALLOC"))
+    for (uint32_t i = 0; i < mem_.memoryTypeCount; ++i)
+      std::fprintf(stderr, "memory type %u: flags 0x%x heap %u\n", i, unsigned(mem_.memoryTypes[i].propertyFlags),
+                   mem_.memoryTypes[i].heapIndex);
   for (uint32_t i = 0; i < mem_.memoryHeapCount; ++i) {
     bool local = mem_.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT;
     (local ? info_.deviceLocalBytes : info_.hostBytes) += mem_.memoryHeaps[i].size;
@@ -503,6 +508,13 @@ Gpu::Gpu(bool verbose) {
   qpi.queryType = VK_QUERY_TYPE_TIMESTAMP;
   qpi.queryCount = maxTimestamps;
   check(vkCreateQueryPool(device_, &qpi, nullptr, &timestamps_), "vkCreateQueryPool");
+  if (const char *e = std::getenv("SHIFTER_PROBE_MEM"); e && e[0])
+    probeDir_ = e;
+  if (const char *e = std::getenv("SHIFTER_PROFILE"); e && e[0] && e[0] != '0') {
+    qpi.queryCount = maxProfile;
+    check(vkCreateQueryPool(device_, &qpi, nullptr, &prof_), "vkCreateQueryPool(profile)");
+    profile_ = true;
+  }
 
   // Persistent disk pipeline cache (speeds up shader creation across runs).
   {
@@ -569,6 +581,17 @@ Gpu::~Gpu() {
   for (auto l : layouts_)
     if (l)
       vkDestroyPipelineLayout(device_, l, nullptr);
+  if (profile_) {
+    std::vector<std::pair<std::string, ProfAcc>> rows(profAcc_.begin(), profAcc_.end());
+    std::sort(rows.begin(), rows.end(), [](const auto &a, const auto &b) { return a.second.ns > b.second.ns; });
+    double total = 0;
+    for (auto &r : rows) total += r.second.ns;
+    std::fprintf(stderr, "kernel profile (a barrier after every dispatch; %.1f ms in total):\n", total / 1e6);
+    for (auto &r : rows)
+      std::fprintf(stderr, "  %-34s %10.1f ms %5.1f%% %8llu calls\n", r.first.c_str(), r.second.ns / 1e6,
+                   total > 0 ? 100.0 * r.second.ns / total : 0.0, static_cast<unsigned long long>(r.second.calls));
+    vkDestroyQueryPool(device_, prof_, nullptr);
+  }
   vkDestroyQueryPool(device_, timestamps_, nullptr);
   vkDestroyFence(device_, fence_, nullptr);
   vkDestroyCommandPool(device_, pool_, nullptr);
@@ -620,6 +643,11 @@ Buffer Gpu::make(std::size_t bytes, VkMemoryPropertyFlags props, uint32_t type, 
   VkBufferDeviceAddressInfo ai{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO};
   ai.buffer = b.buffer;
   b.address = vkGetBufferDeviceAddress(device_, &ai);
+  allocLog_.push_back({what, b.address, bytes, type});
+  if (std::getenv("SHIFTER_DUMP_ALLOC"))
+    std::fprintf(stderr, "alloc %-22s %10.1f MiB  type %u (flags 0x%x) heap %u  addr 0x%llx\n", what,
+                 double(bytes) / 1048576.0, type, unsigned(mem_.memoryTypes[type].propertyFlags),
+                 mem_.memoryTypes[type].heapIndex, static_cast<unsigned long long>(b.address));
   if (mem_.memoryTypes[type].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)
     check(vkMapMemory(device_, b.memory, 0, VK_WHOLE_SIZE, 0, &b.map), "vkMapMemory");
   allocated_ += bytes;
@@ -642,6 +670,10 @@ VkDeviceMemory Gpu::alloc_slab(uint64_t bytes, uint32_t typeBits, uint32_t prefe
         continue;
       mai.memoryTypeIndex = t;
       r = vkAllocateMemory(device_, &mai, nullptr, &slab);
+      if (r == VK_SUCCESS && std::getenv("SHIFTER_DUMP_ALLOC"))
+        std::fprintf(stderr, "slab  %-22s %10.1f MiB  type %u (flags 0x%x) heap %u\n", what,
+                     double(bytes) / 1048576.0, t, unsigned(mem_.memoryTypes[t].propertyFlags),
+                     mem_.memoryTypes[t].heapIndex);
     }
   if (r != VK_SUCCESS)
     throw Error(std::string("out of GPU memory allocating ") + what + " (" +
@@ -703,6 +735,7 @@ Buffer Gpu::alloc_chunked(std::size_t bytes, const char *what) {
   b.address = vkGetBufferDeviceAddress(device_, &ai);
   b.sparseCommitted = bytes;
   allocated_ += bytes;
+  allocLog_.push_back({what, b.address, bytes, t});
   return b;
 }
 
@@ -861,6 +894,7 @@ void Gpu::begin() {
   check(vkBeginCommandBuffer(cmd_, &bi), "vkBeginCommandBuffer");
   vkCmdResetQueryPool(cmd_, timestamps_, 0, maxTimestamps);
   recording_ = true;
+  prof_begin();
 }
 
 void Gpu::begin_aux() {
@@ -873,6 +907,7 @@ void Gpu::begin_aux() {
   check(vkBeginCommandBuffer(cmd_, &bi), "vkBeginCommandBuffer");
   vkCmdResetQueryPool(cmd_, timestamps_, 0, maxTimestamps);
   recording_ = true;
+  prof_begin();
 }
 
 void Gpu::submit_aux() {
@@ -908,6 +943,126 @@ void Gpu::submit() {
 void Gpu::wait() {
   check(vkWaitForFences(device_, 1, &fence_, VK_TRUE, UINT64_MAX), "vkWaitForFences");
   check(vkResetFences(device_, 1, &fence_), "vkResetFences");
+  prof_collect();
+  if (!probeDir_.empty() && sawDispatch_ && !probed_) {
+    probed_ = true;
+    probe_memory();
+  }
+}
+
+void Gpu::probe_memory() {
+  struct Push { uint64_t buf, outp; uint32_t stride, pad; };
+  const bool wasProfiling = profile_;
+  profile_ = false;
+  Pipeline pipe = pipeline(std::filesystem::path(probeDir_) / "mem_probe.spv", sizeof(Push));
+  const uint64_t wgBytes = 256 * 64, pieceMax = 256ull << 20;
+  Buffer out = alloc(pieceMax / wgBytes * 4, "probe out");
+  const std::vector<AllocRec> log = allocLog_;
+  VkQueryPoolCreateInfo qpi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+  qpi.queryType = VK_QUERY_TYPE_TIMESTAMP;
+  qpi.queryCount = 2;
+  VkQueryPool qp = VK_NULL_HANDLE;
+  check(vkCreateQueryPool(device_, &qpi, nullptr, &qp), "vkCreateQueryPool(probe)");
+  double best = 0;
+  struct Row { std::string what; uint64_t off; uint64_t bytes; double rate; uint32_t type; double pageNs; };
+  std::vector<Row> rows;
+  for (const AllocRec &a : log) {
+    if (a.bytes < (4ull << 20) || a.address == out.address || !a.address)
+      continue;
+    for (uint64_t off = 0; off + (4ull << 20) <= a.bytes; off += pieceMax) {
+      const uint64_t piece = std::min(pieceMax, a.bytes - off) / wgBytes * wgBytes;
+      const int reps = int(std::max<uint64_t>(4, (512ull << 20) / piece));
+      double res[2] = {0, 0};
+      for (int mode = 0; mode < 2; ++mode) {
+      // mode 0: streaming read. mode 1: 64 B from every 4 KiB page, which
+      // costs a page-table lookup per read when the pages are not contiguous.
+      const uint32_t stride = mode ? 4096u : 64u;
+      const uint32_t groups = uint32_t(piece / (256ull * stride));
+      if (!groups) continue;
+      Push p{a.address + off, out.address, stride, 0};
+      // Own query pool and no begin(): the caller may still have to read the
+      // timestamps of the submission that triggered the probe.
+      cmd_ = cmdMain_;
+      check(vkResetCommandBuffer(cmd_, 0), "vkResetCommandBuffer");
+      VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+      bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+      check(vkBeginCommandBuffer(cmd_, &bi), "vkBeginCommandBuffer");
+      recording_ = true;
+      vkCmdResetQueryPool(cmd_, qp, 0, 2);
+      dispatch(pipe, p, groups);
+      barrier();
+      vkCmdWriteTimestamp2(cmd_, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, qp, 0);
+      for (int r = 0; r < reps; ++r) {
+        dispatch(pipe, p, groups);
+        barrier();
+      }
+      vkCmdWriteTimestamp2(cmd_, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, qp, 1);
+      submit();
+      check(vkWaitForFences(device_, 1, &fence_, VK_TRUE, UINT64_MAX), "vkWaitForFences");
+      check(vkResetFences(device_, 1, &fence_), "vkResetFences");
+      uint64_t raw[2] = {};
+      check(vkGetQueryPoolResults(device_, qp, 0, 2, sizeof(raw), raw, 8,
+                                  VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT),
+            "vkGetQueryPoolResults(probe)");
+      const double ms = double(raw[1] - raw[0]) * tsPeriod_ / 1e6 / reps;
+      res[mode] = mode ? ms * 1e6 / (double(groups) * 256.0) : double(piece) / (ms * 1e6);
+      }
+      rows.push_back({a.what, off, piece, res[0], a.type, res[1]});
+      best = std::max(best, rows.back().rate);
+    }
+  }
+  uint64_t slow = 0, total = 0;
+  for (const Row &r : rows) {
+    total += r.bytes;
+    if (r.rate < 0.75 * best)
+      slow += r.bytes;
+    std::fprintf(stderr, "probe %-24s +%6llu MiB %6llu MiB  type %u  %5.1f GB/s  %6.2f ns/page%s\n", r.what.c_str(),
+                 static_cast<unsigned long long>(r.off >> 20), static_cast<unsigned long long>(r.bytes >> 20),
+                 r.type, r.rate, r.pageNs, r.rate < 0.75 * best ? "  SLOW" : "");
+  }
+  std::fprintf(stderr, "probe: fastest %.1f GB/s; %.2f of %.2f GiB reads below 75%% of that\n", best,
+               double(slow) / 1073741824.0, double(total) / 1073741824.0);
+  vkDestroyQueryPool(device_, qp, nullptr);
+  free(out);
+  profile_ = wasProfiling;
+}
+
+void Gpu::prof_begin() {
+  if (!profile_)
+    return;
+  prof_collect(); // anything a caller submitted without wait()
+  vkCmdResetQueryPool(cmd_, prof_, 0, maxProfile);
+  profN_ = 0;
+  profLabel_.clear();
+  prof_mark("");
+}
+
+void Gpu::prof_mark(const std::string &label) {
+  if (!profile_ || profN_ >= maxProfile)
+    return;
+  if (!label.empty())
+    barrier();
+  vkCmdWriteTimestamp2(cmd_, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, prof_, profN_++);
+  profLabel_.push_back(label);
+}
+
+void Gpu::prof_collect() {
+  if (!profile_ || profN_ < 2) {
+    profN_ = 0;
+    profLabel_.clear();
+    return;
+  }
+  std::vector<uint64_t> raw(profN_);
+  check(vkGetQueryPoolResults(device_, prof_, 0, profN_, profN_ * 8, raw.data(), 8,
+                              VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT),
+        "vkGetQueryPoolResults(profile)");
+  for (uint32_t i = 1; i < profN_; ++i) {
+    auto &a = profAcc_[profLabel_[i]];
+    a.ns += double(raw[i] - raw[i - 1]) * tsPeriod_;
+    ++a.calls;
+  }
+  profN_ = 0;
+  profLabel_.clear();
 }
 
 void Gpu::submit_wait() {
@@ -949,13 +1104,17 @@ void Gpu::copy(const Buffer &src, std::size_t so, const Buffer &dst, std::size_t
 
 void Gpu::upload(const Buffer &dst, std::size_t offset, const void *src, std::size_t n) {
   if (dst.map) {
-    std::memcpy(static_cast<char *>(dst.map) + offset, src, n);
+    if (!plat::read_uncached(static_cast<char *>(dst.map) + offset, src, n))
+      std::memcpy(static_cast<char *>(dst.map) + offset, src, n);
     return;
   }
   auto *p = static_cast<const char *>(src);
   while (n) {
     std::size_t step = std::min(n, staging_.size);
-    std::memcpy(staging_.map, p, step);
+    // Weights come from a mapped model file: on Windows read them from the
+    // file itself so the model does not also fill the file cache.
+    if (!plat::read_uncached(staging_.map, p, step))
+      std::memcpy(staging_.map, p, step);
     begin();
     copy(staging_, 0, dst, offset, step);
     submit_wait();
@@ -1074,6 +1233,9 @@ Pipeline Gpu::pipeline(const std::filesystem::path &spv, uint32_t pushBytes,
   pipelines_.push_back(p.pipeline);
   p.push = pushBytes;
   p.name = spvName;
+  p.label = spvName;
+  for (std::size_t i = 0; i < specialization.size(); ++i)
+    p.label += (i ? "," : "{") + std::to_string(specialization[i]) + (i + 1 == specialization.size() ? "}" : "");
   p.layout = layouts_[bucket];
   if (hasExecProps_ && (dumpStats_ || wantIsa))
     dump_pipeline_info(p.pipeline, p.name, specialization);
@@ -1232,6 +1394,8 @@ void Gpu::dispatch(const Pipeline &p, const void *push, uint32_t gx, uint32_t gy
   vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, p.pipeline);
   vkCmdPushConstants(cmd_, p.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, p.push, push);
   vkCmdDispatch(cmd_, gx, gy, gz);
+  sawDispatch_ = true;
+  prof_mark(p.label);
 }
 
 void Gpu::dispatch_indirect(const Pipeline &p, const void *push, const Buffer &buf,
@@ -1239,6 +1403,7 @@ void Gpu::dispatch_indirect(const Pipeline &p, const void *push, const Buffer &b
   vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, p.pipeline);
   vkCmdPushConstants(cmd_, p.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, p.push, push);
   vkCmdDispatchIndirect(cmd_, buf.buffer, off);
+  prof_mark(p.label);
 }
 
 void Gpu::write_ts(uint32_t index) {
