@@ -1,10 +1,13 @@
 # Windows
 
-`shifter-780m` builds with MSVC and runs on Windows 11 x64. Inkling-2-Mini
-loads, serves and answers correctly through `serve.py`. **It is not yet as fast
-as on Linux**, and Qwen3.6 / Qwen4 prefill is blocked by a driver limit. See
-[Measured on Windows](#measured-on-windows) for the numbers and what is open.
+`shifter-780m` builds with MSVC and runs on Windows 11 x64 with AMD's own
+Vulkan driver. Inkling-2-Mini and Qwen3.6 load, decode and serve. Decode is
+within 5-10% of the published Linux figures; **prefill is not** (0.5-0.65x),
+and on Windows speculative decoding does not always reproduce plain greedy
+output token for token. See [Measured on Windows](#measured-on-windows) for
+the numbers and what is open.
 
+- **Prebuilt package:** [Quick start](#quick-start-with-the-prebuilt-package), no compiler needed
 - **Getting started:** [`../README.md`](../README.md)
 - **Engine internals:** [`../ARCHITECTURE.md`](../ARCHITECTURE.md) · [`../PERFORMANCE.md`](../PERFORMANCE.md)
 
@@ -52,8 +55,10 @@ ways forward:
 
 - `SHIFTER_ALLOW_OVER_LIMIT=1` creates the pipelines anyway. The hardware has
   64 KiB of LDS per workgroup, so this may work, but it is outside the Vulkan
-  spec. Check the output with `--check-decode` and the microbenchmarks'
-  reference comparisons before trusting it.
+  spec. On the test machine Qwen3.6 loads and runs this way, and `attn_fa`
+  matches its reference in the microbenchmark; `gdn_rec_b` has no such
+  check yet. `scripts\serve-qwen36.ps1` and `serve-qwen4*.ps1` do not set it
+  for you.
 - Re-tile the three kernels to fit 32 KiB. That changes their occupancy and
   needs tuning on the hardware; it is not done.
 
@@ -61,44 +66,133 @@ ways forward:
 
 ## Measured on Windows
 
-One machine: Ryzen 7 PRO 8845HS, Radeon 780M, 24 + 16 GB DDR5-5600, AMD driver
-26.11.2 (LLPC), MSVC 19.44. The Linux column is the published figure from
-[`../PERFORMANCE.md`](../PERFORMANCE.md) and [`inkling2.md`](inkling2.md),
-taken on a different machine, so ratios near 0.9 may be hardware.
+One machine: Ryzen 7 PRO 8845HS, Radeon 780M, 24 + 16 GB DDR5-5600, 16 GB UMA
+frame buffer, AMD driver 26.11.2 (LLPC), MSVC 19.44. The Linux column is the
+published figure from [`../PERFORMANCE.md`](../PERFORMANCE.md) and
+[`inkling2.md`](inkling2.md), taken on a different machine with the same GPU.
+There is no Linux measurement on the test machine itself.
 
-| What | Linux (published) | Windows |
-|---|---:|---:|
-| `gemm_i8` 128x128, `gdn.in` / `attn.in` | 6.57 / 5.62 TOPS | 5.9 / 5.1 TOPS |
-| MoE GEMMs, gate-up / down | 4.04 / 2.53 TOPS | 3.4 / 2.0 TOPS |
-| `attn_fa`, 8K, one layer | 70.1-75.4 ms | 165 ms (needs `SHIFTER_ALLOW_OVER_LIMIT=1`) |
-| Inkling-2-Mini decode, short context / at 4K | 18.9 / 17.6 tok/s | 18.0 / 16.6 tok/s |
-| Inkling-2-Mini prefill, 4,000 tokens | 702-715 tok/s | 446 tok/s |
-| DSpark `markov.fold` at 4K | 4.81 ms | 4.9-5.0 ms |
+| What | Linux (published) | Windows | Ratio |
+|---|---:|---:|---:|
+| Inkling-2-Mini decode, short context | 18.9 tok/s | 18.0 tok/s | 0.95 |
+| Inkling-2-Mini decode at 4K | 17.6 tok/s | 16.6 tok/s | 0.94 |
+| Inkling-2-Mini prefill, 4,000 tokens | 702-715 tok/s | 446 tok/s | 0.63 |
+| DSpark `markov.fold` at 4K | 4.81 ms | 4.9-5.0 ms | 0.97 |
+| Qwen3.6 decode, short context | 27.4 tok/s | 24.7 tok/s | 0.90 |
+| Qwen3.6 decode at 8K | 25.8 tok/s | 23.2 tok/s | 0.90 |
+| Qwen3.6 prefill, 8,000 tokens | 1,168 tok/s | 616-625 tok/s | 0.53 |
+| Qwen3.6 decode + MTP (`K=3`, 65K), 1K markdown | 49.7 tok/s | 41.3 tok/s | 0.83 |
 
-The three Inkling rows are with a 16 GB UMA frame buffer and uncached model
-loading (see "Where the model lands in memory").
+Qwen3.6 needs `SHIFTER_ALLOW_OVER_LIMIT=1` (see above). The MTP row uses 1,000
+tokens of this repository's markdown, not upstream's prompt file, and tokens
+per round depend on the text. Qwen4 has not been run.
+
+Qwen3.6 prefill by stage (8,000 tokens, `--spec-k 3 --timing`, GPU time):
+
+| Stage | Linux | Windows | Windows / Linux |
+|---|---:|---:|---:|
+| `gdn.in` | 1.47 s | 2.77 s | 1.88 |
+| `moe.gateup` | 1.27 s | 2.23 s | 1.76 |
+| `attn.core` | 0.78 s | 1.79 s | 2.30 |
+| `moe.down` | 0.90 s | 1.56 s | 1.73 |
+| `gdn.out` | 0.50 s | 0.90 s | 1.81 |
+| `gdn.rec` | 0.44 s | 0.81 s | 1.83 |
+| `attn.in` | 0.40 s | 0.75 s | 1.87 |
+| `attn.out` | 0.16 s | 0.30 s | 1.88 |
+| `combine_moe` | 0.25 s | 0.29 s | 1.16 |
+| `moe.quant1` | 0.22 s | 0.25 s | 1.11 |
+| total | 7.02 s | 12.54 s | 1.79 |
 
 What was found:
 
 - **Driver limits.** `maxComputeSharedMemorySize` is 32,768 B and one
   allocation is capped at 2 GiB, as expected from AMD's source. The chunked
-  allocation path works: Inkling's 17 GiB loads across two heaps.
+  allocation path works: 17-22 GiB models load across two heaps.
 - **A compiler crash.** LLPC crashes (access violation in `amdvlk64.dll`) while
   compiling `attn_dec_b`, `inkling_attn_b` and `qwen4_qsa_attn_b`. Starting
   their O accumulators from a run-time zero avoids it; CMake does that on
   Windows with `-DSHIFTER_LLPC=1` (`SHIFTER_LLPC_WORKAROUNDS`). Without the
   define the SPIR-V is byte-identical to the Linux build.
+- **Memory placement mattered more than any kernel** for decode and the
+  drafter: see [Where the model lands in memory](#where-the-model-lands-in-memory).
+- **Prefill: every WMMA stage is slower by about the same factor**, whichever
+  kernel it uses, while the memory-bound stages are near parity (table
+  above). It is not throttling: `bench_gemm_vk` holds its speed over 15 s of
+  continuous load.
+- **`gemm_i8` is as fast as on Linux in isolation, not inside the engine.**
+  Run continuously at the engine's 4,096-token chunk it reaches 6.7-7.3 TOPS
+  (`TM=128 SW=2 T=4096 REPS=20 LOOPS=3`). Inside the engine the same
+  projections take 1.6x as long. About a quarter of the kernel's time is the
+  outlier correction at the end of each tile: skipping it (timing only) takes
+  `gemm_i8` from 4.28 s to 3.24 s on the 8K prompt. A first-use effect is ruled
+  out, since issuing each dispatch twice gives the same time twice. The
+  allocation path, the FP16 output variant and slow memory are ruled out too.
 - **Why `attn_fa` is slow.** Under LLPC the matrix loads from workgroup shared
   memory are the bottleneck, not register spills or load-to-use latency. An
   experimental variant that loads K and V tiles straight from the caches runs
-  in 89 ms per layer, uses 28,672 B of shared memory (inside the limit) and
-  matches the reference. It is not in the tree yet; `gdn_rec_b` and
-  `qwen4_qsa_fa` need the same kind of work, and so do Inkling's prefill
-  kernels.
-- **Where prefill time goes.** Decode and the drafter are memory-bound and
-  land within a few percent of Linux. Prefill is compute-bound and is not:
-  the int8 and SHI4 GEMMs and the FP16 attention kernels are slower under
-  LLPC. `SHIFTER_PROFILE=1` prints the time per kernel.
+  in 89 ms per 8K layer instead of 165 ms (Linux: 70-75 ms), uses 28,672 B of
+  shared memory (inside the limit) and matches the reference. It is not in the
+  tree yet.
+- **`gemm_sq128` compiles to the same loop** under both compilers (same WMMA
+  and shared-memory load counts); LLPC keeps 196 registers live per wave
+  where ACO keeps 128. Whether that costs occupancy is not established.
+
+### Correctness on Windows
+
+- **The one-token path matches the reference.** Against `tools/sqref.py`
+  (float64, `--mode a8`) the residual after each of the first three Qwen3.6
+  layers agrees to about 1e-7 for every token of a 12-token prompt, except
+  where one quantized activation rounds the other way in float32 (one of
+  2,048 codes, a 6e-5 change in the layer output). Later layers drift as
+  those differences and the FP16 attention accumulate.
+- **The batched paths agree less well than upstream reports.** Qwen3.6
+  `--check-decode` gives KL 9e-3 at 512 tokens of real text (upstream: 7.6e-5
+  at 1K), and `--check-verify` gives per-token KL of 4e-3 to 8e-3 with the top
+  token differing at some positions. Which kernel is responsible is not known.
+- **So MTP is not guaranteed to reproduce greedy decoding on Windows.** On
+  1K and 8K prompts the two outputs were identical for 26 and 78 tokens and
+  then diverged. On `"The capital of France is"`, MTP continues
+  `" Paris, a city renowned for its rich"` as upstream documents; plain decode
+  continues `"...for its iconic landmarks"`.
+- **Inkling-2-Mini:** `--check-verify` on real text keeps the same top token
+  for every batch size 2-8 (KL up to 9e-3); `--check-decode` at 512 tokens
+  gives KL between 5e-3 and 3e-2 from run to run with the same top token.
+
+`--check-decode --trace FILE` prints, per layer, how far the batched path's
+residual is from the one-token path's, and `--prefill --trace FILE` writes the
+batched path's residuals so `tools/trace_compare.py` can be pointed at either.
+
+---
+
+## Quick start with the prebuilt package
+
+The release page of this repository has `shifter-780m-windows-x64.zip`: the
+engine, the compiled shaders, the microbenchmarks, `serve.py` and the docs. It
+needs AMD's driver and nothing else to run the engine; `serve.py` needs
+Python.
+
+```powershell
+Expand-Archive shifter-780m-windows-x64.zip .
+cd shifter-780m-windows-x64
+build\engine.exe --doctor                # driver limits against the kernels' needs
+
+# Python side, for serve.py and model downloads
+uv venv .venv
+uv pip install --python .venv\Scripts\python.exe numpy "tokenizers<1" jinja2 pillow huggingface_hub
+.venv\Scripts\hf.exe download chrisjaustin/Inkling-2-Mini-SHI4-GGUF --local-dir models\inkling2
+.\scripts\serve-inkling.ps1              # http://127.0.0.1:8000/v1
+```
+
+The engine alone, without Python (`--ids` takes token IDs, or `@file` with a
+comma-separated list, since a long prompt does not fit on a Windows command
+line):
+
+```powershell
+build\engine.exe --model models\inkling2\Inkling-2-Mini-SHI4.gguf --ids 760,6511,314,9338,369 --gen 32
+```
+
+The package is built by `scripts\package-windows.ps1` (Release, static MSVC
+runtime, so no Visual C++ redistributable is needed).
 
 ---
 
@@ -121,10 +215,12 @@ has to fit in the sum. `engine --doctor` prints each heap and its budget.
 | Model | Resident | Fits, by that rule |
 |---|---:|---|
 | Inkling-2-Mini | ~17 GiB | 48 GB RAM or more, or 32 GB with an 8 GB UMA frame buffer (8 + 12 shared) |
-| Qwen3.6 / Qwen4 | ~22-23 GiB | 64 GB RAM, or 32 GB with a 16 GB UMA frame buffer (16 + 8 shared, little headroom) |
+| Qwen3.6 / Qwen4 | ~22-23 GiB | 64 GB RAM, or 32-40 GB with a 16 GB UMA frame buffer (16 + 8-12 shared, little headroom at 32 GB) |
 
-The 40 GB test machine reported heaps of 15.78, 7.89 and 0.25 GiB; Inkling's
-17 GiB loaded across the first two.
+The 40 GB test machine with an 8 GB frame buffer reported heaps of 15.78, 7.89
+and 0.25 GiB, and Inkling's 17 GiB loaded across the first two. With a 16 GB
+frame buffer it reports 18.69 GiB device-local and 9.22 GiB host-visible, and
+Qwen3.6 (22.2 GiB) fits.
 
 #### Where the model lands in memory
 
@@ -145,7 +241,9 @@ reading through the mapping. To see what a machine does:
   first step and lists the ones in slow memory.
 - `build\bench_mem 20` does the same for 20 GiB of fresh allocations.
 
-Matched modules do not have a slow part to begin with.
+Matched modules do not have a slow part to begin with. A larger UMA frame
+buffer is not enough by itself: with 16 GB and the old loading path, 2.5 of
+17 GiB still landed in slow memory.
 
 The driver also limits one allocation (2 GiB in AMD's source). Larger buffers
 are split over several allocations behind one sparse-bound buffer.
@@ -155,7 +253,7 @@ are split over several allocations behind one sparse-bound buffer.
 ## Build
 
 ```powershell
-git clone https://github.com/busterwood/shifter-780m.git
+git clone -b windows-port https://github.com/zeiad-mohamed/shifter-780m.git
 cd shifter-780m
 
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
