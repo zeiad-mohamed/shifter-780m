@@ -253,7 +253,7 @@ are split over several allocations behind one sparse-bound buffer.
 ## Build
 
 ```powershell
-git clone -b windows-port https://github.com/zeiad-mohamed/shifter-780m.git
+git clone https://github.com/zeiad-mohamed/shifter-780m.git
 cd shifter-780m
 
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
