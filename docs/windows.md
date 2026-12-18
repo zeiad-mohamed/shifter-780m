@@ -57,8 +57,8 @@ ways forward:
   64 KiB of LDS per workgroup, so this may work, but it is outside the Vulkan
   spec. On the test machine Qwen3.6 loads and runs this way, and `attn_fa`
   matches its reference in the microbenchmark; `gdn_rec_b` has no such
-  check yet. `scripts\serve-qwen36.ps1` and `serve-qwen4*.ps1` do not set it
-  for you.
+  check yet. `scripts\serve-qwen36.ps1` sets it unless you set it to `0`
+  first; `serve-qwen4*.ps1` do not set it for you.
 - Re-tile the three kernels to fit 32 KiB. That changes their occupancy and
   needs tuning on the hardware; it is not done.
 
