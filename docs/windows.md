@@ -278,7 +278,7 @@ build\engine.exe --doctor                # driver limits against the kernels' ne
 .\scripts\serve-inkling.ps1              # or serve-qwen4.ps1, serve-qwen4-exl3.ps1, serve-qwen36.ps1
 ```
 
-`serve-qwen4-exl3.ps1` takes the model folder from `$env:MODEL` (default
+`serve-qwen4-exl3.ps1 -Model <folder>` sets the model folder (default
 `models\qwen4-exl3-4.17bpw`). Qwen4 also needs its n-gram table, a separate
 21.76 GB download; without it the answers turn into nonsense after a few
 words, so the launcher stops and prints the download command.

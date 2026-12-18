@@ -2,18 +2,24 @@
 # Windows counterpart of serve-qwen4-exl3.sh. Extra flags (e.g. --no-thinking) are
 # forwarded to serve.py.
 #
-# The model folder defaults to models/qwen4-exl3-4.17bpw (the 4.17bpw_h5_ng8 download).
-# Set $env:MODEL to use another folder, for example one on a different drive or the
-# 3.17bpw download, and $env:PORT for another port:
-#   $env:MODEL = "D:\models\qwen4-exl3-4.17bpw"; .\scripts\serve-qwen4-exl3.ps1
+# -Model is the model folder. It defaults to models/qwen4-exl3-4.17bpw (the
+# 4.17bpw_h5_ng8 download); point it at another drive or at the 3.17bpw download:
+#   .\scripts\serve-qwen4-exl3.ps1 -Model D:\models\qwen4-exl3-4.17bpw -Port 8001
+# $env:MODEL and $env:PORT are used when the parameters are not given.
+[CmdletBinding(PositionalBinding = $false)]
+param(
+  [string]$Model = $(if ($env:MODEL) { $env:MODEL } else { "models/qwen4-exl3-4.17bpw" }),
+  [string]$Port = $(if ($env:PORT) { $env:PORT } else { "8000" }),
+  # Everything else goes to serve.py unchanged.
+  [Parameter(ValueFromRemainingArguments = $true)]
+  [string[]]$ServeArgs = @()
+)
 $ErrorActionPreference = "Stop"
 Set-Location (Join-Path $PSScriptRoot "..")
-$model = if ($env:MODEL) { $env:MODEL } else { "models/qwen4-exl3-4.17bpw" }
 if (-not (Test-Path $model -PathType Container)) {
   Write-Error "$model does not exist yet (download it with .venv\Scripts\hf.exe, see README.md)"
   exit 1
 }
-$port = if ($env:PORT) { $env:PORT } else { "8000" }
 
 # Three Qwen4 kernels declare more workgroup shared memory than AMD's Windows
 # driver reports (32 KiB). This lets the engine create them anyway; see
@@ -26,7 +32,7 @@ if (-not $env:SHIFTER_ALLOW_OVER_LIMIT) { $env:SHIFTER_ALLOW_OVER_LIMIT = "1" }
 # engine looks (the model folder, ..\qwen4, the parent folder), and also in the
 # engram\ subfolder that `hf download` creates. Pass --engram yourself to skip this.
 $engramArgs = @()
-if ($args -notcontains "--engram") {
+if ($ServeArgs -notcontains "--engram") {
   $modelDir = (Resolve-Path $model).Path
   $parent = Split-Path -Parent $modelDir
   $engram = $null
@@ -48,5 +54,5 @@ if ($args -notcontains "--engram") {
   }
 }
 
-& .venv\Scripts\python.exe serve.py --model $model --port $port @engramArgs @args
+& .venv\Scripts\python.exe serve.py --model $Model --port $Port @engramArgs @ServeArgs
 exit $LASTEXITCODE
