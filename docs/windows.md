@@ -55,10 +55,10 @@ ways forward:
 
 - `SHIFTER_ALLOW_OVER_LIMIT=1` creates the pipelines anyway. The hardware has
   64 KiB of LDS per workgroup, so this may work, but it is outside the Vulkan
-  spec. On the test machine Qwen3.6 loads and runs this way, and `attn_fa`
-  matches its reference in the microbenchmark; `gdn_rec_b` has no such
-  check yet. `scripts\serve-qwen36.ps1` sets it unless you set it to `0`
-  first; `serve-qwen4*.ps1` do not set it for you.
+  spec. On the test machine Qwen3.6 and Qwen4 (EXL3) load and run this way,
+  and `attn_fa` matches its reference in the microbenchmark; `gdn_rec_b` and
+  `qwen4_qsa_fa` have no such check yet. `scripts\serve-qwen36.ps1` and
+  `serve-qwen4*.ps1` set it unless you set it to `0` first.
 - Re-tile the three kernels to fit 32 KiB. That changes their occupancy and
   needs tuning on the hardware; it is not done.
 
@@ -82,10 +82,15 @@ There is no Linux measurement on the test machine itself.
 | Qwen3.6 decode at 8K | 25.8 tok/s | 23.2 tok/s | 0.90 |
 | Qwen3.6 prefill, 8,000 tokens | 1,168 tok/s | 616-625 tok/s | 0.53 |
 | Qwen3.6 decode + MTP (`K=3`, 65K), 1K markdown | 49.7 tok/s | 41.3 tok/s | 0.83 |
+| Qwen4 EXL3 `4.17bpw` decode at 4K | 24.1 tok/s | 22.3 tok/s | 0.93 |
+| Qwen4 EXL3 `4.17bpw` prefill, 8,000 tokens | 995 tok/s | 487-495 tok/s | 0.49 |
 
 Qwen3.6 needs `SHIFTER_ALLOW_OVER_LIMIT=1` (see above). The MTP row uses 1,000
 tokens of this repository's markdown, not upstream's prompt file, and tokens
-per round depend on the text. Qwen4 has not been run.
+per round depend on the text. The Qwen4 rows also need the override. They were
+measured on driver 26.12.1 against the figures in [`qwen4.md`](qwen4.md), and
+without the n-gram table, which skips its disk lookups and makes them slightly
+optimistic. The Qwen4 SHI4 checkpoint has not been run.
 
 Qwen3.6 prefill by stage (8,000 tokens, `--spec-k 3 --timing`, GPU time):
 
@@ -272,6 +277,11 @@ Download a model as in the README (`.venv\Scripts\hf.exe download ...`), then:
 build\engine.exe --doctor                # driver limits against the kernels' needs
 .\scripts\serve-inkling.ps1              # or serve-qwen4.ps1, serve-qwen4-exl3.ps1, serve-qwen36.ps1
 ```
+
+`serve-qwen4-exl3.ps1` takes the model folder from `$env:MODEL` (default
+`models\qwen4-exl3-4.17bpw`). Qwen4 also needs its n-gram table, a separate
+21.76 GB download; without it the answers turn into nonsense after a few
+words, so the launcher stops and prints the download command.
 
 On a laptop that also has a discrete GPU the engine picks the AMD integrated
 one. `SHIFTER_GPU` overrides that with a device index or part of its name.

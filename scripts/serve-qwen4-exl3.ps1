@@ -1,7 +1,11 @@
 # Serve Qwen4-35B-A3B (native EXL3 safetensors + built-in MTP) on http://127.0.0.1:8000/v1.
-# Windows counterpart of serve-qwen4-exl3.sh. Defaults to the 4.17bpw_h5_ng8 checkout; set
-# $env:MODEL to models/qwen4-exl3-3.17bpw for the smaller one. The engram and mmproj-F16.gguf
-# are auto-detected in models/qwen4/. Extra flags are forwarded to serve.py.
+# Windows counterpart of serve-qwen4-exl3.sh. Extra flags (e.g. --no-thinking) are
+# forwarded to serve.py.
+#
+# The model folder defaults to models/qwen4-exl3-4.17bpw (the 4.17bpw_h5_ng8 download).
+# Set $env:MODEL to use another folder, for example one on a different drive or the
+# 3.17bpw download, and $env:PORT for another port:
+#   $env:MODEL = "D:\models\qwen4-exl3-4.17bpw"; .\scripts\serve-qwen4-exl3.ps1
 $ErrorActionPreference = "Stop"
 Set-Location (Join-Path $PSScriptRoot "..")
 $model = if ($env:MODEL) { $env:MODEL } else { "models/qwen4-exl3-4.17bpw" }
@@ -10,5 +14,39 @@ if (-not (Test-Path $model -PathType Container)) {
   exit 1
 }
 $port = if ($env:PORT) { $env:PORT } else { "8000" }
-& .venv\Scripts\python.exe serve.py --model $model --port $port @args
+
+# Three Qwen4 kernels declare more workgroup shared memory than AMD's Windows
+# driver reports (32 KiB). This lets the engine create them anyway; see
+# docs\windows.md. Set SHIFTER_ALLOW_OVER_LIMIT=0 beforehand to keep the check.
+if (-not $env:SHIFTER_ALLOW_OVER_LIMIT) { $env:SHIFTER_ALLOW_OVER_LIMIT = "1" }
+
+# Qwen4 reads an n-gram embedding table (the "engram") from disk for every token. It is
+# a separate 21.76 GB download. Without it the engine still runs, but its answers turn
+# into nonsense after a few words, so this launcher refuses to start. Look where the
+# engine looks (the model folder, ..\qwen4, the parent folder), and also in the
+# engram\ subfolder that `hf download` creates. Pass --engram yourself to skip this.
+$engramArgs = @()
+if ($args -notcontains "--engram") {
+  $modelDir = (Resolve-Path $model).Path
+  $parent = Split-Path -Parent $modelDir
+  $engram = $null
+  foreach ($dir in @($modelDir, (Join-Path $parent "qwen4"), $parent)) {
+    foreach ($folder in @($dir, (Join-Path $dir "engram"))) {
+      foreach ($quant in @("Q8_0", "Q5_1", "IQ4_NL", "BF16")) {
+        $candidate = Join-Path $folder "Qwen4-35B-A3B-engram-$quant.gguf_file"
+        if (-not $engram -and (Test-Path $candidate -PathType Leaf)) { $engram = $candidate }
+      }
+    }
+  }
+  if ($engram) {
+    $engramArgs = @("--engram", $engram)
+  } else {
+    $target = Join-Path $parent "qwen4"
+    Write-Host "Qwen4's n-gram table was not found. Download it (21.76 GB), then start again:" -ForegroundColor Red
+    Write-Host "  .venv\Scripts\hf.exe download unsloth/Qwen4-35B-A3B-GGUF engram/Qwen4-35B-A3B-engram-Q8_0.gguf_file --local-dir `"$target`""
+    exit 1
+  }
+}
+
+& .venv\Scripts\python.exe serve.py --model $model --port $port @engramArgs @args
 exit $LASTEXITCODE
