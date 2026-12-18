@@ -16,7 +16,21 @@
 #include <sstream>
 #include <string>
 
-static std::vector<uint32_t> parse_ids(const std::string &s) {
+// "1,2,3", or "@file" holding such a list: a long prompt does not fit on a
+// Windows command line (32,767 characters).
+static std::vector<uint32_t> parse_ids(const std::string &arg) {
+  std::string s = arg;
+  if (!s.empty() && s[0] == '@') {
+    std::ifstream f(s.substr(1));
+    if (!f)
+      throw std::runtime_error("cannot open ids file " + s.substr(1));
+    std::stringstream all;
+    all << f.rdbuf();
+    s = all.str();
+    for (char &c : s)
+      if (c == '\n' || c == '\r' || c == ' ')
+        c = ',';
+  }
   std::vector<uint32_t> ids;
   std::stringstream ss(s);
   std::string item;
@@ -238,9 +252,25 @@ int main(int argc, char **argv) try {
     m.snapshot(0);
     m.step(ids[ids.size() - 2]);
     std::vector<float> a = m.step(ids.back());
+    std::vector<float> traceA = m.last_trace();
     m.restore(0);
     m.prefill({ids[ids.size() - 2], ids.back()});
     std::vector<float> b = m.current_logits();
+    if (o.trace && !traceA.empty() && traceA.size() == m.last_trace().size()) {
+      // Where the two paths part: relative difference of the last token's
+      // residual after every layer.
+      const std::vector<float> &traceB = m.last_trace();
+      const size_t H = m.config().hidden;
+      for (size_t l = 0; l * H < traceA.size(); ++l) {
+        double d = 0, n = 0;
+        for (size_t k = 0; k < H; ++k) {
+          double x = traceA[l * H + k], y = traceB[l * H + k];
+          d += (x - y) * (x - y);
+          n += x * x;
+        }
+        std::printf("trace layer %2zu  rel diff %.3e\n", l, std::sqrt(d / std::max(n, 1e-30)));
+      }
+    }
     auto lsm = [](const std::vector<float> &x) {
       double mx = *std::max_element(x.begin(), x.end()), s = 0;
       for (float v : x) s += std::exp(v - mx);
@@ -452,6 +482,10 @@ int main(int argc, char **argv) try {
     if (o.timing)
       for (auto &[k, v] : m.last_timing()) std::fprintf(stderr, "   %-12s %8.1f ms\n", k.c_str(), v);
     logits = m.current_logits();
+    if (o.trace) { // the last token's residual after every layer, from the batched path
+      std::ofstream tf(traceFile, std::ios::binary | std::ios::app);
+      tf.write(reinterpret_cast<const char *>(m.last_trace().data()), std::streamsize(m.last_trace().size() * 4));
+    }
     if (lf) lf.write(reinterpret_cast<const char *>(logits.data()), std::streamsize(logits.size() * 4));
     tok = uint32_t(std::max_element(logits.begin(), logits.end()) - logits.begin());
   } else {

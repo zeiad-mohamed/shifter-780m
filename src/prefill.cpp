@@ -588,6 +588,11 @@ void Model::prefill(const std::vector<uint32_t> &ids) {
     auto t0 = std::chrono::steady_clock::now();
     for (uint32_t i = 0; i < c.layers; ++i) {
       batch_layer(i, Tn, pos_);
+      // --trace: the residual of the chunk's last token after every layer, as
+      // step() keeps it, so the batched and the one-token path can be compared.
+      if (opt_.trace)
+        gpu_.copy(batch_, boff_["x"] + uint64_t(Tn - 1) * H * 4, io_,
+                  ioLogitsOff_ + uint64_t(mtpEnabled_ ? MaxVerify : 1u) * c.vocab * 4 + uint64_t(i) * H * 4, H * 4);
       if ((i + 1) % opt_.layersPerSubmit == 0 && i + 1 < c.layers) {
         gpu_.submit_wait();
         collect_timing();
@@ -664,6 +669,12 @@ void Model::prefill(const std::vector<uint32_t> &ids) {
   lastLogits_.resize(c.vocab);
   std::memcpy(lastLogits_.data(), static_cast<const char *>(io_.map) + ioLogitsOff_,
               uint64_t(c.vocab) * 4);
+  if (opt_.trace) {
+    trace_.resize(uint64_t(c.layers) * H);
+    std::memcpy(trace_.data(),
+                static_cast<const char *>(io_.map) + ioLogitsOff_ + uint64_t(mtpEnabled_ ? MaxVerify : 1u) * c.vocab * 4,
+                trace_.size() * 4);
+  }
 }
 
 } // namespace eng

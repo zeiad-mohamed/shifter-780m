@@ -10,6 +10,7 @@
 #include <exception>
 #include <cstring>
 #include <random>
+#include <string>
 #include <vector>
 
 struct GemmPush {
@@ -20,9 +21,13 @@ struct GemmPush {
 int main(int argc, char **argv) try {
   const char *spv = argc > 1 ? argv[1] : "build/spv/gemm.spv";
   vk::Gpu gpu;
-  const uint32_t T = 1024, Rec = 4608;
+  // T=<tokens> and SHAPES=inkling time Inkling's prefill projections instead.
+  const uint32_t T = std::getenv("T") ? uint32_t(std::atoi(std::getenv("T"))) : 1024, Rec = 4608;
   struct Shape { const char *name; uint32_t N, K; };
-  const Shape shapes[] = {{"gdn.in", 12288, 2048}, {"attn.in", 9216, 2048}, {"gdn.out", 2048, 4096}, {"attn.out", 2048, 4096}};
+  const bool ink = std::getenv("SHAPES") && std::string(std::getenv("SHAPES")) == "inkling";
+  const std::vector<Shape> shapes = ink
+      ? std::vector<Shape>{{"ink.q", 3072, 2304}, {"ink.k", 1024, 2304}, {"ink.rel", 384, 2304}, {"ink.out", 2304, 3072}}
+      : std::vector<Shape>{{"gdn.in", 12288, 2048}, {"attn.in", 9216, 2048}, {"gdn.out", 2048, 4096}, {"attn.out", 2048, 4096}};
   std::mt19937 rng(3);
   std::uniform_int_distribution<int> d(-127, 127);
   std::vector<uint8_t> recs(size_t(T) * Rec, 0);
@@ -43,11 +48,22 @@ int main(int argc, char **argv) try {
     const uint32_t tm = std::getenv("TM") ? uint32_t(std::atoi(std::getenv("TM"))) : 64;
     const uint32_t sw = std::getenv("SW") ? uint32_t(std::atoi(std::getenv("SW"))) : 4;
     const uint32_t rps = std::getenv("RPS") ? uint32_t(std::atoi(std::getenv("RPS"))) : (s.N <= 4096 ? 16 : 32);
-    auto pipe = tm == 128 ? gpu.pipeline(spv, sizeof(GemmPush), {sw})
+    // OUTFP16=1 selects the FP16-output variant the engine's prefill uses (timing only: the check reads floats).
+    auto pipe = tm == 128 ? gpu.pipeline(spv, sizeof(GemmPush), {sw, std::getenv("OUTFP16") ? 1u : 0u})
                           : gpu.pipeline(spv, sizeof(GemmPush), {8u, rps});
     const uint32_t tn = tm == 128 ? 128 : 4 * rps;
     GemmPush g{wb.address, a8.address, sb.address, yb.address, 0, 0, 0, 0, s.K, s.N, 0, 0, T, s.N, 0};
-    const int reps = 10;
+    const int reps = std::getenv("REPS") ? std::atoi(std::getenv("REPS")) : 10;
+    // LOOPS=n repeats the timing back to back, to see sustained-load behaviour.
+    for (int loop = 1; loop < (std::getenv("LOOPS") ? std::atoi(std::getenv("LOOPS")) : 1); ++loop) {
+      gpu.begin();
+      gpu.write_ts(0);
+      for (int r = 0; r < reps; ++r) { gpu.dispatch(pipe, g, s.N / tn, T / tm, 1); gpu.barrier(); }
+      gpu.write_ts(1);
+      gpu.submit_wait();
+      std::printf("  loop %2d  %.3f ms\n", loop, gpu.read_ts(2)[1] / 1e6 / reps);
+      std::fflush(stdout);
+    }
     gpu.begin();
     for (int r = 0; r < 3; ++r) { gpu.dispatch(pipe, g, s.N / tn, T / tm, 1); gpu.barrier(); }
     gpu.write_ts(0);
